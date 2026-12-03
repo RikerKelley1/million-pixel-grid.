@@ -16,7 +16,7 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 'box' = click-to-place blocks | 'draw' = freehand pixel art brush
+  // 'box' = block selection & multi-block placement | 'draw' = freehand pixel art brush
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
@@ -33,10 +33,15 @@ export default function MillionPixelGridPage() {
   drawnPixelsRef.current = drawnPixels;
 
   const [zoom, setZoom] = useState(0.75);
+  const zoomRef = useRef(0.75);
+  zoomRef.current = zoom;
+
   const gridContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const imageCacheRef = useRef(new Map());
   const isPaintingRef = useRef(false);
+  const isDraggingBoxRef = useRef(false);
+  const boxDragSizeRef = useRef({ w: 100, h: 100 });
   const lastCellRef = useRef(null);
 
   const loadBlocks = async () => {
@@ -97,16 +102,33 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Gentle mousepad / wheel zoom while hovering over the grid
+  // Mousepad / wheel zoom anchored under the cursor so you can zoom into any spot
   useEffect(() => {
     const container = gridContainerRef.current;
-    if (!container) return;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
 
     const onWheel = (e) => {
       e.preventDefault();
+      const oldZoom = zoomRef.current;
       const step = 0.03;
       const delta = e.deltaY < 0 ? step : -step;
-      setZoom((z) => Math.max(0.25, Math.min(4, Number((z + delta).toFixed(2)))));
+      const nextZoom = Math.max(0.25, Math.min(4, Number((oldZoom + delta).toFixed(2))));
+      if (nextZoom === oldZoom) return;
+
+      const cRect = canvas.getBoundingClientRect();
+      const pointerXInCanvas = (e.clientX - cRect.left) / oldZoom;
+      const pointerYInCanvas = (e.clientY - cRect.top) / oldZoom;
+      const pointerOffsetXFromViewLeft = e.clientX - container.getBoundingClientRect().left;
+      const pointerOffsetYFromViewTop = e.clientY - container.getBoundingClientRect().top;
+
+      setZoom(nextZoom);
+      zoomRef.current = nextZoom;
+
+      requestAnimationFrame(() => {
+        container.scrollLeft = Math.max(0, pointerXInCanvas * nextZoom - pointerOffsetXFromViewLeft);
+        container.scrollTop = Math.max(0, pointerYInCanvas * nextZoom - pointerOffsetYFromViewTop);
+      });
     };
 
     container.addEventListener('wheel', onWheel, { passive: false });
@@ -212,6 +234,31 @@ export default function MillionPixelGridPage() {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, GRID_SIZE, GRID_SIZE);
 
+    // Subtle grid lines so individual snapped cells are easy to read when zoomed in
+    if (zoom >= 1.25) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+      ctx.lineWidth = 0.08;
+      ctx.beginPath();
+      for (let i = 0; i <= GRID_SIZE; i++) {
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, GRID_SIZE);
+        ctx.moveTo(0, i);
+        ctx.lineTo(GRID_SIZE, i);
+      }
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.07)';
+      ctx.lineWidth = 0.25;
+      ctx.beginPath();
+      for (let i = 0; i <= GRID_SIZE; i += 10) {
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, GRID_SIZE);
+        ctx.moveTo(0, i);
+        ctx.lineTo(GRID_SIZE, i);
+      }
+      ctx.stroke();
+    }
+
     for (const b of blocks) {
       drawSingleBlock(ctx, b, 'locked');
     }
@@ -271,10 +318,13 @@ export default function MillionPixelGridPage() {
     }
   }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels, eraserActive]);
 
-  const getGridCoords = (e) => {
+  // Snap pointer coordinates directly to integer 1x1 cells on the 1000x1000 grid
+  const getSnappedGridCoords = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
-    const gx = Math.floor((e.clientX - rect.left) / zoom);
-    const gy = Math.floor((e.clientY - rect.top) / zoom);
+    const scaleX = GRID_SIZE / rect.width;
+    const scaleY = GRID_SIZE / rect.height;
+    const gx = Math.floor((e.clientX - rect.left) * scaleX);
+    const gy = Math.floor((e.clientY - rect.top) * scaleY);
     return {
       x: Math.max(0, Math.min(GRID_SIZE - 1, gx)),
       y: Math.max(0, Math.min(GRID_SIZE - 1, gy)),
@@ -332,9 +382,29 @@ export default function MillionPixelGridPage() {
     });
   };
 
+  const commitBoxAt = (x, y, w, h) => {
+    const clampedW = Math.min(w, GRID_SIZE - x);
+    const clampedH = Math.min(h, GRID_SIZE - y);
+    if (isBlockOverlapping(x, y, clampedW, clampedH, stagedBlocks)) {
+      setErrorMsg('Cannot place block here because it overlaps an existing or placed block.');
+      return;
+    }
+    const placedBlock = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      x,
+      y,
+      w: clampedW,
+      h: clampedH,
+      mode,
+      color: selectedColor,
+      imageData: mode === 'image' ? imageData : null,
+    };
+    setStagedBlocks((prev) => [...prev, placedBlock]);
+  };
+
   const handleCanvasMouseDown = (e) => {
     if (e.button !== 0) return;
-    const { x, y } = getGridCoords(e);
+    const { x, y } = getSnappedGridCoords(e);
     setErrorMsg('');
 
     if (toolMode === 'draw') {
@@ -345,7 +415,6 @@ export default function MillionPixelGridPage() {
       return;
     }
 
-    // Eraser in Block Select mode: remove staged block if clicked, or warn if permanent
     if (eraserActive) {
       const hitStagedIndex = [...stagedBlocks]
         .reverse()
@@ -362,46 +431,47 @@ export default function MillionPixelGridPage() {
       return;
     }
 
-    // Left-click places a block right at cursor and adds it to placed/staged blocks
+    // Start dragging the snapped preview box to the cursor position
+    isDraggingBoxRef.current = true;
+    boxDragSizeRef.current = { w: box.w, h: box.h };
     const clampedW = Math.min(box.w, GRID_SIZE - x);
     const clampedH = Math.min(box.h, GRID_SIZE - y);
     setBox({ x, y, w: clampedW, h: clampedH });
-
-    if (isBlockOverlapping(x, y, clampedW, clampedH, stagedBlocks)) {
-      setErrorMsg('Cannot place block here because it overlaps an existing or placed block.');
-      return;
-    }
-
-    const placedBlock = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      x,
-      y,
-      w: clampedW,
-      h: clampedH,
-      mode,
-      color: selectedColor,
-      imageData: mode === 'image' ? imageData : null,
-    };
-    setStagedBlocks((prev) => [...prev, placedBlock]);
   };
 
   const handleCanvasMouseMove = (e) => {
-    if (toolMode !== 'draw' || !isPaintingRef.current) return;
-    const pt = getGridCoords(e);
-    const startPt = lastCellRef.current || pt;
-    const strokeValue = eraserActive ? null : selectedColor;
-    paintStroke(startPt, pt, brushSize, strokeValue);
-    lastCellRef.current = pt;
+    const pt = getSnappedGridCoords(e);
+
+    if (toolMode === 'draw' && isPaintingRef.current) {
+      const startPt = lastCellRef.current || pt;
+      const strokeValue = eraserActive ? null : selectedColor;
+      paintStroke(startPt, pt, brushSize, strokeValue);
+      lastCellRef.current = pt;
+      return;
+    }
+
+    if (toolMode === 'box' && isDraggingBoxRef.current) {
+      const clampedW = Math.min(boxDragSizeRef.current.w, GRID_SIZE - pt.x);
+      const clampedH = Math.min(boxDragSizeRef.current.h, GRID_SIZE - pt.y);
+      setBox({ x: pt.x, y: pt.y, w: clampedW, h: clampedH });
+    }
   };
 
   useEffect(() => {
-    const stopPainting = () => {
+    const stopInteractions = () => {
+      if (isDraggingBoxRef.current) {
+        isDraggingBoxRef.current = false;
+        setBox((currentBox) => {
+          commitBoxAt(currentBox.x, currentBox.y, currentBox.w, currentBox.h);
+          return currentBox;
+        });
+      }
       isPaintingRef.current = false;
       lastCellRef.current = null;
     };
-    window.addEventListener('mouseup', stopPainting);
-    return () => window.removeEventListener('mouseup', stopPainting);
-  }, []);
+    window.addEventListener('mouseup', stopInteractions);
+    return () => window.removeEventListener('mouseup', stopInteractions);
+  });
 
   const handleImageUpload = (e) => {
     const file = e.target.files?.[0];
@@ -525,8 +595,8 @@ export default function MillionPixelGridPage() {
             <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
               {toolMode === 'draw'
-                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch over grid to zoom`
-                : 'Left-click on the grid to place blocks • Use Eraser to remove unpurchased blocks'}
+                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch to zoom into cursor`
+                : 'Drag or click on the snapped grid to place blocks • Scroll/pinch to zoom into cursor'}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
