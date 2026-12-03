@@ -15,7 +15,7 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Toggleable mode: 'box' (single block/image) | 'draw' (freehand pixel art)
+  // 'box' = single block/image at cursor | 'draw' = freehand pixel art brush
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
@@ -32,9 +32,12 @@ export default function MillionPixelGridPage() {
   drawnPixelsRef.current = drawnPixels;
 
   const [zoom, setZoom] = useState(0.75);
+  const gridContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const imageCacheRef = useRef(new Map());
   const isPaintingRef = useRef(false);
+  const isDraggingBoxRef = useRef(false);
+  const boxDragStartRef = useRef(null);
   const lastCellRef = useRef(null);
 
   const loadBlocks = async () => {
@@ -89,6 +92,21 @@ export default function MillionPixelGridPage() {
       setStatusMsg('Checkout canceled. No pixels were locked.');
       window.history.replaceState({}, '', window.location.pathname);
     }
+  }, []);
+
+  // Mousepad / wheel zoom while hovering over the grid
+  useEffect(() => {
+    const container = gridContainerRef.current;
+    if (!container) return;
+
+    const onWheel = (e) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((z) => Math.max(0.25, Math.min(4, Number((z + delta).toFixed(2)))));
+    };
+
+    container.addEventListener('wheel', onWheel, { passive: false });
+    return () => container.removeEventListener('wheel', onWheel);
   }, []);
 
   const isBlockOverlapping = (x, y, w, h) =>
@@ -303,27 +321,43 @@ export default function MillionPixelGridPage() {
       return;
     }
 
+    // Move the single selection box to cursor and allow dragging it around
+    isDraggingBoxRef.current = true;
+    boxDragStartRef.current = { x, y, w: box.w, h: box.h };
     const clampedW = Math.min(box.w, GRID_SIZE - x);
     const clampedH = Math.min(box.h, GRID_SIZE - y);
-    setBox((prev) => ({ ...prev, x, y, w: clampedW, h: clampedH }));
+    setBox({ x, y, w: clampedW, h: clampedH });
   };
 
   const handleCanvasMouseMove = (e) => {
-    if (toolMode !== 'draw' || !isPaintingRef.current) return;
     const pt = getGridCoords(e);
-    const startPt = lastCellRef.current || pt;
-    const strokeValue = eraserActive ? null : selectedColor;
-    paintStroke(startPt, pt, brushSize, strokeValue);
-    lastCellRef.current = pt;
+
+    if (toolMode === 'draw' && isPaintingRef.current) {
+      const startPt = lastCellRef.current || pt;
+      const strokeValue = eraserActive ? null : selectedColor;
+      paintStroke(startPt, pt, brushSize, strokeValue);
+      lastCellRef.current = pt;
+      return;
+    }
+
+    if (toolMode === 'box' && isDraggingBoxRef.current && boxDragStartRef.current) {
+      const desiredW = boxDragStartRef.current.w;
+      const desiredH = boxDragStartRef.current.h;
+      const clampedW = Math.min(desiredW, GRID_SIZE - pt.x);
+      const clampedH = Math.min(desiredH, GRID_SIZE - pt.y);
+      setBox({ x: pt.x, y: pt.y, w: clampedW, h: clampedH });
+    }
   };
 
   useEffect(() => {
-    const stopPainting = () => {
+    const stopInteractions = () => {
       isPaintingRef.current = false;
+      isDraggingBoxRef.current = false;
+      boxDragStartRef.current = null;
       lastCellRef.current = null;
     };
-    window.addEventListener('mouseup', stopPainting);
-    return () => window.removeEventListener('mouseup', stopPainting);
+    window.addEventListener('mouseup', stopInteractions);
+    return () => window.removeEventListener('mouseup', stopInteractions);
   }, []);
 
   const handleImageUpload = (e) => {
@@ -424,8 +458,8 @@ export default function MillionPixelGridPage() {
             <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
               {toolMode === 'draw'
-                ? `Hold left-click & drag to paint (${brushSize}px brush) • Buy & Lock saves your whole artwork`
-                : 'Click on the grid to place your block • Click Buy & Lock to pay via Stripe and permanently lock pixels'}
+                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch over grid to zoom`
+                : 'Click or drag to place your single block • Scroll/pinch over grid to zoom'}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
@@ -448,7 +482,6 @@ export default function MillionPixelGridPage() {
         )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', background: '#1e293b', padding: '12px', borderRadius: '10px', marginBottom: '12px' }}>
-          {/* Obvious toggle switch between Block Select and Draw Pixels */}
           <div
             role="group"
             aria-label="Toggle placement mode"
@@ -617,7 +650,19 @@ export default function MillionPixelGridPage() {
           <button type="button" onClick={() => setZoom(0.75)}>Fit</button>
         </div>
 
-        <div style={{ overflow: 'auto', maxHeight: '72vh', background: '#020617', padding: '24px', borderRadius: '10px', border: '1px solid #1e293b' }}>
+        <div
+          ref={gridContainerRef}
+          style={{
+            overflow: 'auto',
+            maxHeight: '72vh',
+            background: '#020617',
+            padding: '24px',
+            borderRadius: '10px',
+            border: '1px solid #1e293b',
+            display: 'flex',
+            justifyContent: 'center',
+          }}
+        >
           <canvas
             ref={canvasRef}
             width={GRID_SIZE}
@@ -630,6 +675,7 @@ export default function MillionPixelGridPage() {
               imageRendering: 'pixelated',
               cursor: toolMode === 'draw' ? 'crosshair' : 'pointer',
               display: 'block',
+              flexShrink: 0,
             }}
           />
         </div>
