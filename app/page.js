@@ -4,6 +4,8 @@ import React, { useEffect, useRef, useState } from 'react';
 
 const GRID_SIZE = 1000;
 const MAX_ZOOM = 10; // 1000% max zoom
+const MIN_PRICE = 0.5;
+const MAX_PRICE = 1000000; // $1,000,000 max
 const PALETTE = [
   '#dc2626', '#ef4444', '#f87171', '#fca5a5', '#ea580c', '#f97316', '#fb923c', '#f59e0b', '#eab308', '#facc15',
   '#84cc16', '#22c55e', '#10b981', '#14b8a6', '#06b6d4', '#0ea5e9', '#3b82f6', '#2563eb', '#6366f1', '#8b5cf6',
@@ -646,7 +648,7 @@ export default function MillionPixelGridPage() {
 
   const priceDollars =
     activePixelCount > 0
-      ? Math.min(10000, Math.max(0.5, activePixelCount * 1)).toFixed(2)
+      ? Math.min(MAX_PRICE, Math.max(MIN_PRICE, activePixelCount * 1)).toFixed(2)
       : '0.00';
 
   const canvasCursor =
