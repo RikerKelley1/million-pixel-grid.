@@ -29,7 +29,7 @@ export default function MillionPixelGridPage() {
   const [mode, setMode] = useState('color');
   const [imageData, setImageData] = useState('');
   const [imageAspect, setImageAspect] = useState(1); // width / height
-  const [baseImageSize, setBaseImageSize] = useState({ w: 100, h: 100 });
+  const [baseImageSize, setBaseImageSize] = useState({ w: 32, h: 32 });
   const [imageScale, setImageScale] = useState(1);
   const [eraserActive, setEraserActive] = useState(false);
 
@@ -552,7 +552,6 @@ export default function MillionPixelGridPage() {
     return () => window.removeEventListener('mouseup', stopInteractions);
   });
 
-  // Automatically compute clean, distortion-free dimensions matching the uploaded image's aspect ratio
   const applyScaledImageDimensions = (aspect, baseW, baseH, scale) => {
     const rawW = Math.max(1, Math.round(baseW * scale));
     const rawH = Math.max(1, Math.round(baseH * scale));
@@ -577,12 +576,12 @@ export default function MillionPixelGridPage() {
       const dataUrl = String(reader.result || '');
       const probe = new Image();
       probe.onload = () => {
-        const natW = probe.naturalWidth || 100;
-        const natH = probe.naturalHeight || 100;
+        const natW = probe.naturalWidth || 32;
+        const natH = probe.naturalHeight || 32;
         const ratio = natW / natH;
 
-        // Default auto-fit size (~100px on longest side) with zero aspect distortion
-        const fitMax = 100;
+        // Compact default size (~32px on longest side) so flags/logos start small and affordable
+        const fitMax = 32;
         const initW = ratio >= 1 ? fitMax : Math.max(1, Math.round(fitMax * ratio));
         const initH = ratio >= 1 ? Math.max(1, Math.round(fitMax / ratio)) : fitMax;
 
@@ -608,7 +607,7 @@ export default function MillionPixelGridPage() {
   };
 
   const handleScaleChange = (nextScale) => {
-    const clampedScale = Math.max(0.25, Math.min(8, Number(nextScale) || 1));
+    const clampedScale = Math.max(0.1, Math.min(6, Number(nextScale) || 0.1));
     setImageScale(clampedScale);
     if (mode === 'image' && imageData) {
       applyScaledImageDimensions(imageAspect, baseImageSize.w, baseImageSize.h, clampedScale);
@@ -618,7 +617,6 @@ export default function MillionPixelGridPage() {
   const handleDimensionInput = (axis, rawValue) => {
     const val = Math.max(1, Math.min(GRID_SIZE, Number(rawValue) || 1));
     if (mode === 'image' && imageData) {
-      // Keep aspect ratio locked when adjusting width or height
       const nextW = axis === 'w' ? val : Math.max(1, Math.min(GRID_SIZE, Math.round(val * imageAspect)));
       const nextH = axis === 'h' ? val : Math.max(1, Math.min(GRID_SIZE, Math.round(val / imageAspect)));
       setBox((prev) => ({
@@ -881,15 +879,15 @@ export default function MillionPixelGridPage() {
                   <span>Scale:</span>
                   <input
                     type="range"
-                    min={0.5}
+                    min={0.1}
                     max={6}
-                    step={0.25}
+                    step={0.05}
                     value={imageScale}
                     onChange={(e) => handleScaleChange(e.target.value)}
-                    style={{ width: '72px', cursor: 'pointer' }}
+                    style={{ width: '76px', cursor: 'pointer' }}
                   />
-                  <span>{imageScale}×</span>
-                  {[1, 2, 4].map((preset) => (
+                  <span>{imageScale.toFixed(2).replace(/\.?0+$/, '')}×</span>
+                  {[0.25, 0.5, 1, 2].map((preset) => (
                     <button
                       key={preset}
                       type="button"
