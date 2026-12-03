@@ -102,7 +102,7 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Mousepad / wheel zoom anchored under the cursor so you can zoom into any spot
+  // Mousepad / wheel zoom anchored smoothly under the cursor without jumping to corners
   useEffect(() => {
     const container = gridContainerRef.current;
     const canvas = canvasRef.current;
@@ -117,18 +117,23 @@ export default function MillionPixelGridPage() {
       if (nextZoom === oldZoom) return;
 
       const cRect = canvas.getBoundingClientRect();
-      const pointerXInCanvas = (e.clientX - cRect.left) / oldZoom;
-      const pointerYInCanvas = (e.clientY - cRect.top) / oldZoom;
-      const pointerOffsetXFromViewLeft = e.clientX - container.getBoundingClientRect().left;
-      const pointerOffsetYFromViewTop = e.clientY - container.getBoundingClientRect().top;
+      const vRect = container.getBoundingClientRect();
+      const gridX = Math.max(0, Math.min(GRID_SIZE, (e.clientX - cRect.left) / oldZoom));
+      const gridY = Math.max(0, Math.min(GRID_SIZE, (e.clientY - cRect.top) / oldZoom));
+      const viewX = e.clientX - vRect.left;
+      const viewY = e.clientY - vRect.top;
+
+      const canvasOffsetLeft = canvas.offsetLeft;
+      const canvasOffsetTop = canvas.offsetTop;
+
+      const targetScrollLeft = canvasOffsetLeft + gridX * nextZoom - viewX;
+      const targetScrollTop = canvasOffsetTop + gridY * nextZoom - viewY;
 
       setZoom(nextZoom);
       zoomRef.current = nextZoom;
 
-      requestAnimationFrame(() => {
-        container.scrollLeft = Math.max(0, pointerXInCanvas * nextZoom - pointerOffsetXFromViewLeft);
-        container.scrollTop = Math.max(0, pointerYInCanvas * nextZoom - pointerOffsetYFromViewTop);
-      });
+      container.scrollLeft = Math.max(0, targetScrollLeft);
+      container.scrollTop = Math.max(0, targetScrollTop);
     };
 
     container.addEventListener('wheel', onWheel, { passive: false });
@@ -234,31 +239,6 @@ export default function MillionPixelGridPage() {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, GRID_SIZE, GRID_SIZE);
 
-    // Subtle grid lines so individual snapped cells are easy to read when zoomed in
-    if (zoom >= 1.25) {
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
-      ctx.lineWidth = 0.08;
-      ctx.beginPath();
-      for (let i = 0; i <= GRID_SIZE; i++) {
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i, GRID_SIZE);
-        ctx.moveTo(0, i);
-        ctx.lineTo(GRID_SIZE, i);
-      }
-      ctx.stroke();
-    } else {
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.07)';
-      ctx.lineWidth = 0.25;
-      ctx.beginPath();
-      for (let i = 0; i <= GRID_SIZE; i += 10) {
-        ctx.moveTo(i, 0);
-        ctx.lineTo(i, GRID_SIZE);
-        ctx.moveTo(0, i);
-        ctx.lineTo(GRID_SIZE, i);
-      }
-      ctx.stroke();
-    }
-
     for (const b of blocks) {
       drawSingleBlock(ctx, b, 'locked');
     }
@@ -315,6 +295,31 @@ export default function MillionPixelGridPage() {
       ctx.strokeStyle = overlap ? '#facc15' : '#ef4444';
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([]);
+    }
+
+    // Light grid lines drawn over the canvas so snapped cells are clearly visible
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
+    ctx.lineWidth = 0.55 / zoom;
+    ctx.beginPath();
+    for (let i = 0; i <= GRID_SIZE; i += 10) {
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i, GRID_SIZE);
+      ctx.moveTo(0, i);
+      ctx.lineTo(GRID_SIZE, i);
+    }
+    ctx.stroke();
+
+    if (zoom >= 1.5) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
+      ctx.lineWidth = 0.25 / zoom;
+      ctx.beginPath();
+      for (let i = 0; i <= GRID_SIZE; i++) {
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, GRID_SIZE);
+        ctx.moveTo(0, i);
+        ctx.lineTo(GRID_SIZE, i);
+      }
+      ctx.stroke();
     }
   }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels, eraserActive]);
 
@@ -431,7 +436,6 @@ export default function MillionPixelGridPage() {
       return;
     }
 
-    // Start dragging the snapped preview box to the cursor position
     isDraggingBoxRef.current = true;
     boxDragSizeRef.current = { w: box.w, h: box.h };
     const clampedW = Math.min(box.w, GRID_SIZE - x);
