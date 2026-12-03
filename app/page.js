@@ -17,6 +17,7 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
+  // 'box' = block selection & multi-block placement | 'draw' = freehand pixel art brush | 'pan' = grab & scroll grid
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
@@ -40,6 +41,8 @@ export default function MillionPixelGridPage() {
   const imageCacheRef = useRef(new Map());
   const isPaintingRef = useRef(false);
   const isDraggingBoxRef = useRef(false);
+  const isPanningRef = useRef(false);
+  const panStartRef = useRef({ clientX: 0, clientY: 0, scrollLeft: 0, scrollTop: 0 });
   const boxDragSizeRef = useRef({ w: 100, h: 100 });
   const lastCellRef = useRef(null);
 
@@ -112,7 +115,7 @@ export default function MillionPixelGridPage() {
     container.scrollTop = Math.max(0, pending.nextScrollTop);
   }, [zoom]);
 
-  // Gentle cursor-following zoom up to 1000% (10x)
+  // Cursor-following zoom up to 1000% (10x)
   useEffect(() => {
     const container = gridContainerRef.current;
     const canvas = canvasRef.current;
@@ -121,27 +124,23 @@ export default function MillionPixelGridPage() {
     const onWheel = (e) => {
       e.preventDefault();
       const oldZoom = zoomRef.current;
-      const step = 0.02;
+      const step = 0.035;
       const delta = e.deltaY < 0 ? step : -step;
-      const nextZoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((oldZoom + delta).toFixed(2))));
+      const nextZoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((oldZoom + delta).toFixed(3))));
       if (nextZoom === oldZoom) return;
 
       const cRect = canvas.getBoundingClientRect();
       const vRect = container.getBoundingClientRect();
 
-      // Cursor offset inside the visible scroll container
       const cursorInViewX = e.clientX - vRect.left;
       const cursorInViewY = e.clientY - vRect.top;
 
-      // Cursor position in scroll-content coordinates before zoom
       const contentX = container.scrollLeft + cursorInViewX;
       const contentY = container.scrollTop + cursorInViewY;
 
-      // Where the canvas starts inside the scroll container
       const canvasLeftInContent = cRect.left - vRect.left + container.scrollLeft;
       const canvasTopInContent = cRect.top - vRect.top + container.scrollTop;
 
-      // Position relative to the canvas before zoom
       const relCanvasX = contentX - canvasLeftInContent;
       const relCanvasY = contentY - canvasTopInContent;
 
@@ -307,7 +306,7 @@ export default function MillionPixelGridPage() {
         ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
         ctx.restore();
       }
-    } else if (!eraserActive) {
+    } else if (toolMode === 'box' && !eraserActive) {
       const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks);
       if (mode === 'image' && imageData) {
         const preview = new Image();
@@ -331,7 +330,6 @@ export default function MillionPixelGridPage() {
       ctx.restore();
     }
 
-    // Light grid lines drawn cleanly over integer cell boundaries
     ctx.save();
     ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
     ctx.lineWidth = Math.min(0.12, 0.6 / zoom);
@@ -444,8 +442,22 @@ export default function MillionPixelGridPage() {
 
   const handleCanvasMouseDown = (e) => {
     if (e.button !== 0) return;
-    const { x, y } = getSnappedGridCoords(e);
     setErrorMsg('');
+
+    if (toolMode === 'pan') {
+      const container = gridContainerRef.current;
+      if (!container) return;
+      isPanningRef.current = true;
+      panStartRef.current = {
+        clientX: e.clientX,
+        clientY: e.clientY,
+        scrollLeft: container.scrollLeft,
+        scrollTop: container.scrollTop,
+      };
+      return;
+    }
+
+    const { x, y } = getSnappedGridCoords(e);
 
     if (toolMode === 'draw') {
       isPaintingRef.current = true;
@@ -479,6 +491,16 @@ export default function MillionPixelGridPage() {
   };
 
   const handleCanvasMouseMove = (e) => {
+    if (toolMode === 'pan' && isPanningRef.current) {
+      const container = gridContainerRef.current;
+      if (!container) return;
+      const dx = e.clientX - panStartRef.current.clientX;
+      const dy = e.clientY - panStartRef.current.clientY;
+      container.scrollLeft = Math.max(0, panStartRef.current.scrollLeft - dx);
+      container.scrollTop = Math.max(0, panStartRef.current.scrollTop - dy);
+      return;
+    }
+
     const pt = getSnappedGridCoords(e);
 
     if (toolMode === 'draw' && isPaintingRef.current) {
@@ -506,6 +528,7 @@ export default function MillionPixelGridPage() {
         });
       }
       isPaintingRef.current = false;
+      isPanningRef.current = false;
       lastCellRef.current = null;
     };
     window.addEventListener('mouseup', stopInteractions);
@@ -626,6 +649,15 @@ export default function MillionPixelGridPage() {
       ? Math.min(10000, Math.max(0.5, activePixelCount * 1)).toFixed(2)
       : '0.00';
 
+  const canvasCursor =
+    toolMode === 'pan'
+      ? isPanningRef.current
+        ? 'grabbing'
+        : 'grab'
+      : toolMode === 'draw'
+        ? 'crosshair'
+        : 'pointer';
+
   return (
     <div style={{ minHeight: '100vh', background: '#0b1120', color: '#f8fafc', padding: '20px', fontFamily: 'sans-serif' }}>
       <div style={{ maxWidth: '1120px', margin: '0 auto' }}>
@@ -633,9 +665,11 @@ export default function MillionPixelGridPage() {
           <div>
             <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
-              {toolMode === 'draw'
-                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`
-                : `Drag or click on the snapped grid to place blocks • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`}
+              {toolMode === 'pan'
+                ? `Click & drag to pan across the grid • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`
+                : toolMode === 'draw'
+                  ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`
+                  : `Drag or click on the snapped grid to place blocks • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
@@ -707,9 +741,28 @@ export default function MillionPixelGridPage() {
             >
               ✎ Draw Pixels
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setToolMode('pan');
+                setEraserActive(false);
+              }}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '6px',
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                background: toolMode === 'pan' ? '#3b82f6' : 'transparent',
+                color: toolMode === 'pan' ? '#ffffff' : '#94a3b8',
+              }}
+            >
+              ✋ Grab / Pan
+            </button>
           </div>
 
-          {toolMode === 'box' ? (
+          {toolMode === 'box' && (
             <>
               <input
                 type="number"
@@ -746,7 +799,9 @@ export default function MillionPixelGridPage() {
                 </button>
               )}
             </>
-          ) : (
+          )}
+
+          {toolMode === 'draw' && (
             <>
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#e2e8f0' }}>
                 <span>Brush:</span>
@@ -865,7 +920,7 @@ export default function MillionPixelGridPage() {
               height: `${GRID_SIZE * zoom}px`,
               margin: '0 auto',
               imageRendering: 'pixelated',
-              cursor: toolMode === 'draw' ? 'crosshair' : 'pointer',
+              cursor: canvasCursor,
               display: 'block',
             }}
           />
