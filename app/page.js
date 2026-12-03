@@ -2,6 +2,22 @@
 
 import { useEffect, useRef, useState } from 'react';
 
+// Fixed palette so colors are consistent and reusable
+const COLOR_PALETTE = [
+  { name: 'Red', hex: '#ef4444' },
+  { name: 'Orange', hex: '#f97316' },
+  { name: 'Amber', hex: '#eab308' },
+  { name: 'Lime', hex: '#84cc16' },
+  { name: 'Green', hex: '#22c55e' },
+  { name: 'Teal', hex: '#14b8a6' },
+  { name: 'Cyan', hex: '#06b6d4' },
+  { name: 'Blue', hex: '#3b82f6' },
+  { name: 'Indigo', hex: '#6366f1' },
+  { name: 'Purple', hex: '#a855f7' },
+  { name: 'Pink', hex: '#ec4899' },
+  { name: 'Black', hex: '#0f172a' },
+];
+
 export default function Home() {
   const canvasRef = useRef(null);
   const viewportRef = useRef(null);
@@ -11,26 +27,28 @@ export default function Home() {
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
+  const [isHoveringGrid, setIsHoveringGrid] = useState(false);
 
-  // Selection box state (draggable directly on the grid)
+  // Selection box state
   const [selection, setSelection] = useState({ x: 450, y: 450, w: 100, h: 100 });
   const [isDraggingBox, setIsDraggingBox] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [hoverCoords, setHoverCoords] = useState({ x: 0, y: 0 });
 
-  // Customization state
-  const [mode, setMode] = useState('color'); // 'color' | 'image'
-  const [fillColor, setFillColor] = useState('#3b82f6');
+  // Tool & customization state: 'color' | 'image' | 'eraser'
+  const [tool, setTool] = useState('color');
+  const [selectedColor, setSelectedColor] = useState(COLOR_PALETTE[7].hex); // Blue
   const [uploadedImg, setUploadedImg] = useState(null);
+  const [imgAspect, setImgAspect] = useState(1); // width / height
   const [fileName, setFileName] = useState('');
+  const [isErasingDrag, setIsErasingDrag] = useState(false);
 
-  // Placed blocks (local preview until Stripe + Supabase are connected)
+  // Placed blocks
   const [placedBlocks, setPlacedBlocks] = useState([]);
 
-  // Calculate total used pixels
   const pixelsUsed = placedBlocks.reduce((sum, b) => sum + b.w * b.h, 0);
 
-  // Track Spacebar for easy hand-panning
+  // Track Spacebar for panning
   useEffect(() => {
     const down = (e) => {
       if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') {
@@ -49,7 +67,7 @@ export default function Home() {
     };
   }, []);
 
-  // Convert mouse event to 0..1000 grid coordinates
+  // Convert pointer event to 0..999 grid coordinate
   const clientToGrid = (clientX, clientY) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
@@ -62,7 +80,7 @@ export default function Home() {
     };
   };
 
-  // Zoom around the center of the viewport smoothly
+  // Smooth zoom centered on viewport
   const changeZoom = (newZoom) => {
     const clamped = Math.max(0.4, Math.min(16, Number(newZoom.toFixed(2))));
     const vp = viewportRef.current;
@@ -81,6 +99,32 @@ export default function Home() {
     });
   };
 
+  // Fit dimensions to image's natural aspect ratio so no extra empty pixels are counted
+  const fitToAspectRatio = (baseSize, aspect) => {
+    const safeSize = Math.max(1, Math.min(1000, Number(baseSize) || 1));
+    let w = safeSize;
+    let h = safeSize;
+
+    if (aspect >= 1) {
+      w = safeSize;
+      h = Math.max(1, Math.round(safeSize / aspect));
+    } else {
+      h = safeSize;
+      w = Math.max(1, Math.round(safeSize * aspect));
+    }
+
+    if (w > 1000) {
+      w = 1000;
+      h = Math.max(1, Math.round(1000 / aspect));
+    }
+    if (h > 1000) {
+      h = 1000;
+      w = Math.max(1, Math.round(1000 * aspect));
+    }
+
+    return { w, h };
+  };
+
   const handleImageUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -89,15 +133,43 @@ export default function Home() {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
+        const aspect = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 1;
         setUploadedImg(img);
-        setMode('image');
+        setImgAspect(aspect);
+        setTool('image');
+
+        // Automatically adjust selection box to match image proportions
+        const currentMax = Math.max(selection.w, selection.h, 50);
+        const fitted = fitToAspectRatio(currentMax, aspect);
+        setSelection((prev) => ({
+          ...prev,
+          x: Math.min(prev.x, 1000 - fitted.w),
+          y: Math.min(prev.y, 1000 - fitted.h),
+          w: fitted.w,
+          h: fitted.h,
+        }));
       };
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
   };
 
-  const updateSize = (newW, newH) => {
+  const updateSize = (newW, newH, changedAxis = 'w') => {
+    if (tool === 'image' && uploadedImg) {
+      const target = changedAxis === 'h'
+        ? Math.max(1, Math.min(1000, Number(newH) || 1)) * imgAspect
+        : Math.max(1, Math.min(1000, Number(newW) || 1));
+      const fitted = fitToAspectRatio(target, imgAspect);
+      setSelection((prev) => ({
+        ...prev,
+        x: Math.min(prev.x, 1000 - fitted.w),
+        y: Math.min(prev.y, 1000 - fitted.h),
+        w: fitted.w,
+        h: fitted.h,
+      }));
+      return;
+    }
+
     const w = Math.max(1, Math.min(1000, Number(newW) || 1));
     const h = Math.max(1, Math.min(1000, Number(newH) || 1));
     setSelection((prev) => ({
@@ -109,17 +181,29 @@ export default function Home() {
     }));
   };
 
+  // Erase block under a grid point
+  const eraseAtPoint = (pt) => {
+    setPlacedBlocks((prev) => {
+      for (let i = prev.length - 1; i >= 0; i--) {
+        const b = prev[i];
+        if (pt.x >= b.x && pt.x < b.x + b.w && pt.y >= b.y && pt.y < b.y + b.h) {
+          return prev.filter((_, idx) => idx !== i);
+        }
+      }
+      return prev;
+    });
+  };
+
   // Render the 1000x1000 canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
 
-    // Clean white canvas
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, 1000, 1000);
 
-    // Adaptive grid lines based on zoom level
+    // Subtle grid lines when zoomed in
     if (zoom >= 6) {
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
       ctx.lineWidth = 0.08;
@@ -150,7 +234,7 @@ export default function Home() {
 
     // Draw placed blocks
     placedBlocks.forEach((b) => {
-      if (b.mode === 'image' && b.img) {
+      if (b.tool === 'image' && b.img) {
         ctx.drawImage(b.img, b.x, b.y, b.w, b.h);
       } else {
         ctx.fillStyle = b.color;
@@ -158,316 +242,13 @@ export default function Home() {
       }
     });
 
-    // Draw draggable selection preview
-    ctx.save();
-    if (mode === 'image' && uploadedImg) {
-      ctx.globalAlpha = 0.9;
-      ctx.drawImage(uploadedImg, selection.x, selection.y, selection.w, selection.h);
-    } else {
-      ctx.fillStyle = fillColor;
-      ctx.globalAlpha = 0.75;
-      ctx.fillRect(selection.x, selection.y, selection.w, selection.h);
-    }
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = Math.max(0.6, 2 / zoom);
-    ctx.setLineDash([4 / zoom, 3 / zoom]);
-    ctx.strokeRect(selection.x, selection.y, selection.w, selection.h);
-    ctx.restore();
-  }, [zoom, selection, mode, fillColor, uploadedImg, placedBlocks]);
-
-  const handleMouseDown = (e) => {
-    if (e.button === 2) return; // handled by contextmenu for deleting
-    const vp = viewportRef.current;
-
-    // Middle-click or Space+click pans the viewport
-    if (e.button === 1 || spacePressed) {
-      setIsPanning(true);
-      setPanStart({
-        x: e.clientX,
-        y: e.clientY,
-        scrollLeft: vp.scrollLeft,
-        scrollTop: vp.scrollTop,
-      });
-      return;
-    }
-
-    const pt = clientToGrid(e.clientX, e.clientY);
-
-    // Check if user grabbed inside the current selection box to drag it
-    const insideBox =
-      pt.x >= selection.x &&
-      pt.x <= selection.x + selection.w &&
-      pt.y >= selection.y &&
-      pt.y <= selection.y + selection.h;
-
-    if (insideBox) {
-      setIsDraggingBox(true);
-      setDragOffset({ x: pt.x - selection.x, y: pt.y - selection.y });
-    } else {
-      // Otherwise jump selection box to clicked spot and allow dragging immediately
-      const newX = Math.max(0, Math.min(1000 - selection.w, pt.x - Math.floor(selection.w / 2)));
-      const newY = Math.max(0, Math.min(1000 - selection.h, pt.y - Math.floor(selection.h / 2)));
-      setSelection((prev) => ({ ...prev, x: newX, y: newY }));
-      setIsDraggingBox(true);
-      setDragOffset({ x: pt.x - newX, y: pt.y - newY });
-    }
-  };
-
-  const handleMouseMove = (e) => {
-    if (isPanning) {
-      const vp = viewportRef.current;
-      vp.scrollLeft = panStart.scrollLeft - (e.clientX - panStart.x);
-      vp.scrollTop = panStart.scrollTop - (e.clientY - panStart.y);
-      return;
-    }
-
-    const pt = clientToGrid(e.clientX, e.clientY);
-    setHoverCoords(pt);
-
-    if (isDraggingBox) {
-      const nextX = Math.max(0, Math.min(1000 - selection.w, pt.x - dragOffset.x));
-      const nextY = Math.max(0, Math.min(1000 - selection.h, pt.y - dragOffset.y));
-      setSelection((prev) => ({ ...prev, x: nextX, y: nextY }));
-    }
-  };
-
-  const handleMouseUp = () => {
-    setIsPanning(false);
-    setIsDraggingBox(false);
-  };
-
-  // Right-click on a placed block to remove it
-  const handleContextMenu = (e) => {
-    e.preventDefault();
-    const pt = clientToGrid(e.clientX, e.clientY);
-    setPlacedBlocks((prev) => {
-      for (let i = prev.length - 1; i >= 0; i--) {
-        const b = prev[i];
-        if (pt.x >= b.x && pt.x < b.x + b.w && pt.y >= b.y && pt.y < b.y + b.h) {
-          return prev.filter((_, idx) => idx !== i);
-        }
-      }
-      return prev;
-    });
-  };
-
-  const handlePlaceBlock = () => {
-    setPlacedBlocks((prev) => [
-      ...prev,
-      {
-        id: Date.now(),
-        ...selection,
-        mode,
-        color: fillColor,
-        img: uploadedImg,
-      },
-    ]);
-  };
-
-  const handleUndo = () => {
-    setPlacedBlocks((prev) => prev.slice(0, -1));
-  };
-
-  const selectedPixels = selection.w * selection.h;
-
-  return (
-    <div style={{ minHeight: '100vh', background: '#0b1120', color: '#f8fafc', display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '16px 20px', boxSizing: 'border-box' }}>
-      {/* Top Bar with Title & Live Pixel Counter */}
-      <header style={{ width: '100%', maxWidth: '1120px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: '22px', fontWeight: 700, letterSpacing: '-0.02em' }}>
-            The Million Pixel Grid
-          </h1>
-          <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#94a3b8' }}>
-            1,000 × 1,000 interactive canvas • Drag your preview box on the grid to position it
-          </p>
-        </div>
-
-        {/* Live Used Pixels Counter */}
-        <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '8px 16px', display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: '#22c55e', display: 'inline-block' }} />
-          <div>
-            <div style={{ fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.06em', color: '#94a3b8' }}>
-              Pixels Used
-            </div>
-            <div style={{ fontSize: '16px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
-              {pixelsUsed.toLocaleString()} <span style={{ color: '#64748b', fontWeight: 400 }}>/ 1,000,000</span>
-            </div>
-          </div>
-        </div>
-      </header>
-
-      {/* Clean 3-Step Control Bar */}
-      <div style={{ width: '100%', maxWidth: '1120px', background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px', marginBottom: '14px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '16px' }}>
-        {/* Step 1: Size */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={stepBadgeStyle}>1. Size</span>
-          <input
-            type="number"
-            min={1}
-            max={1000}
-            value={selection.w}
-            onChange={(e) => updateSize(e.target.value, selection.h)}
-            style={inputStyle}
-            title="Width in pixels"
-          />
-          <span style={{ color: '#64748b' }}>×</span>
-          <input
-            type="number"
-            min={1}
-            max={1000}
-            value={selection.h}
-            onChange={(e) => updateSize(selection.w, e.target.value)}
-            style={inputStyle}
-            title="Height in pixels"
-          />
-          <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-            ({selectedPixels.toLocaleString()} px)
-          </span>
-        </div>
-
-        {/* Step 2: Color or Image */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={stepBadgeStyle}>2. Fill</span>
-          <button
-            onClick={() => setMode('color')}
-            style={{ ...btnStyle, background: mode === 'color' ? '#2563eb' : '#334155' }}
-          >
-            Color
-          </button>
-          <input
-            type="color"
-            value={fillColor}
-            onChange={(e) => { setFillColor(e.target.value); setMode('color'); }}
-            style={{ width: '34px', height: '32px', border: 'none', background: 'transparent', cursor: 'pointer', padding: 0 }}
-            title="Pick a color"
-          />
-          <label style={{ ...btnStyle, background: mode === 'image' ? '#2563eb' : '#334155' }}>
-            {fileName ? 'Change Image' : 'Upload Image'}
-            <input type="file" accept="image/*" onChange={handleImageUpload} style={{ display: 'none' }} />
-          </label>
-        </div>
-
-        {/* Step 3: Place or Remove */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <span style={stepBadgeStyle}>3. Place</span>
-          <button onClick={handlePlaceBlock} style={{ ...btnStyle, background: '#16a34a' }}>
-            Place Block
-          </button>
-          <button
-            onClick={handleUndo}
-            disabled={placedBlocks.length === 0}
-            style={{ ...btnStyle, opacity: placedBlocks.length === 0 ? 0.45 : 1 }}
-            title="Remove most recently placed block"
-          >
-            Undo
-          </button>
-          {placedBlocks.length > 0 && (
-            <button
-              onClick={() => setPlacedBlocks([])}
-              style={{ ...btnStyle, background: '#991b1b' }}
-              title="Clear all blocks"
-            >
-              Clear
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Centered Viewport & Zoom Controls */}
-      <div style={{ width: '100%', maxWidth: '1120px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-        <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', fontSize: '12px', color: '#94a3b8' }}>
-          <span>
-            Cursor: ({hoverCoords.x}, {hoverCoords.y}) • Block Pos: ({selection.x}, {selection.y}) • Right-click a block to delete • Hold Space + Drag to pan
-          </span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <button onClick={() => changeZoom(zoom / 1.4)} style={miniBtnStyle}>−</button>
-            <span style={{ minWidth: '48px', textAlign: 'center', color: '#e2e8f0', fontWeight: 600 }}>
-              {Math.round(zoom * 100)}%
-            </span>
-            <button onClick={() => changeZoom(zoom * 1.4)} style={miniBtnStyle}>+</button>
-            <button onClick={() => changeZoom(0.75)} style={miniBtnStyle}>Fit</button>
-          </div>
-        </div>
-
-        {/* Centered Scrollable Grid Container */}
-        <div
-          ref={viewportRef}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          style={{
-            width: '100%',
-            height: '72vh',
-            overflow: 'auto',
-            background: '#020617',
-            border: '2px solid #334155',
-            borderRadius: '10px',
-            display: 'grid',
-            placeItems: 'center',
-            padding: '24px',
-            boxSizing: 'border-box',
-          }}
-        >
-          <canvas
-            ref={canvasRef}
-            width={1000}
-            height={1000}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onContextMenu={handleContextMenu}
-            style={{
-              width: `${1000 * zoom}px`,
-              height: `${1000 * zoom}px`,
-              cursor: isPanning || spacePressed ? 'grab' : isDraggingBox ? 'grabbing' : 'move',
-              display: 'block',
-              boxShadow: '0 0 40px rgba(0,0,0,0.75)',
-              imageRendering: zoom >= 3 ? 'pixelated' : 'auto',
-            }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-const stepBadgeStyle = {
-  fontSize: '11px',
-  fontWeight: 700,
-  textTransform: 'uppercase',
-  letterSpacing: '0.05em',
-  color: '#94a3b8',
-};
-
-const btnStyle = {
-  background: '#334155',
-  color: '#fff',
-  border: 'none',
-  padding: '7px 12px',
-  borderRadius: '6px',
-  cursor: 'pointer',
-  fontWeight: 600,
-  fontSize: '13px',
-};
-
-const miniBtnStyle = {
-  background: '#1e293b',
-  color: '#e2e8f0',
-  border: '1px solid #334155',
-  padding: '3px 9px',
-  borderRadius: '5px',
-  cursor: 'pointer',
-  fontWeight: 600,
-  fontSize: '12px',
-};
-
-const inputStyle = {
-  width: '62px',
-  padding: '6px 8px',
-  borderRadius: '6px',
-  border: '1px solid #475569',
-  background: '#0f172a',
-  color: '#fff',
-  fontSize: '13px',
-  textAlign: 'center',
-};
+    // Only show placement preview while cursor is on the grid and not using eraser
+    if (isHoveringGrid && tool !== 'eraser') {
+      ctx.save();
+      if (tool === 'image' && uploadedImg) {
+        ctx.globalAlpha = 0.9;
+        ctx.drawImage(uploadedImg, selection.x, selection.y, selection.w, selection.h);
+      } else {
+        ctx.fillStyle = selectedColor;
+        ctx.globalAlpha = 0.75;
+        ctx.fillRect(selection.x, selection.y
