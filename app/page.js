@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 
 const GRID_SIZE = 1000;
+const MAX_ZOOM = 10; // 1000% max zoom
 const PALETTE = [
   '#dc2626', '#ef4444', '#f87171', '#fca5a5', '#ea580c', '#f97316', '#fb923c', '#f59e0b', '#eab308', '#facc15',
   '#84cc16', '#22c55e', '#10b981', '#14b8a6', '#06b6d4', '#0ea5e9', '#3b82f6', '#2563eb', '#6366f1', '#8b5cf6',
@@ -16,18 +17,15 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 'box' = block selection & multi-block placement | 'draw' = freehand pixel art brush
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
-  // Active preview box state for 'box' mode
   const [box, setBox] = useState({ x: 100, y: 100, w: 100, h: 100 });
   const [selectedColor, setSelectedColor] = useState(PALETTE[16]);
-  const [mode, setMode] = useState('color'); // 'color' | 'image'
+  const [mode, setMode] = useState('color');
   const [imageData, setImageData] = useState('');
   const [eraserActive, setEraserActive] = useState(false);
 
-  // Freehand pixel art draft ("x,y" -> hex)
   const [drawnPixels, setDrawnPixels] = useState({});
   const drawnPixelsRef = useRef({});
   drawnPixelsRef.current = drawnPixels;
@@ -36,6 +34,7 @@ export default function MillionPixelGridPage() {
   const zoomRef = useRef(0.75);
   zoomRef.current = zoom;
 
+  const pendingAnchorRef = useRef(null);
   const gridContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const imageCacheRef = useRef(new Map());
@@ -102,7 +101,27 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Mousepad / wheel zoom anchored smoothly under the cursor without jumping to corners
+  // Apply scroll adjustment after React updates the canvas dimensions for the new zoom
+  useEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    const container = gridContainerRef.current;
+    const canvas = canvasRef.current;
+    if (!anchor || !container || !canvas) return;
+    pendingAnchorRef.current = null;
+
+    const cRect = canvas.getBoundingClientRect();
+    const vRect = container.getBoundingClientRect();
+    const currentPointerCanvasX = cRect.left - vRect.left + container.scrollLeft + anchor.pointerViewX;
+    const currentPointerCanvasY = cRect.top - vRect.top + container.scrollTop + anchor.pointerViewY;
+
+    const targetCanvasX = anchor.gridX * zoom;
+    const targetCanvasY = anchor.gridY * zoom;
+
+    container.scrollLeft = Math.max(0, currentPointerCanvasX + targetCanvasX - (anchor.gridX * anchor.oldZoom) - anchor.pointerViewX);
+    container.scrollTop = Math.max(0, currentPointerCanvasY + targetCanvasY - (anchor.gridY * anchor.oldZoom) - anchor.pointerViewY);
+  }, [zoom]);
+
+  // Mousepad / wheel zoom anchored at cursor position up to 1000% (10x)
   useEffect(() => {
     const container = gridContainerRef.current;
     const canvas = canvasRef.current;
@@ -111,29 +130,28 @@ export default function MillionPixelGridPage() {
     const onWheel = (e) => {
       e.preventDefault();
       const oldZoom = zoomRef.current;
-      const step = 0.03;
-      const delta = e.deltaY < 0 ? step : -step;
-      const nextZoom = Math.max(0.25, Math.min(4, Number((oldZoom + delta).toFixed(2))));
+      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const nextZoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((oldZoom * factor).toFixed(3))));
       if (nextZoom === oldZoom) return;
 
       const cRect = canvas.getBoundingClientRect();
       const vRect = container.getBoundingClientRect();
+
       const gridX = Math.max(0, Math.min(GRID_SIZE, (e.clientX - cRect.left) / oldZoom));
       const gridY = Math.max(0, Math.min(GRID_SIZE, (e.clientY - cRect.top) / oldZoom));
-      const viewX = e.clientX - vRect.left;
-      const viewY = e.clientY - vRect.top;
+      const pointerViewX = e.clientX - vRect.left;
+      const pointerViewY = e.clientY - vRect.top;
 
-      const canvasOffsetLeft = canvas.offsetLeft;
-      const canvasOffsetTop = canvas.offsetTop;
-
-      const targetScrollLeft = canvasOffsetLeft + gridX * nextZoom - viewX;
-      const targetScrollTop = canvasOffsetTop + gridY * nextZoom - viewY;
+      pendingAnchorRef.current = {
+        gridX,
+        gridY,
+        pointerViewX,
+        pointerViewY,
+        oldZoom,
+      };
 
       setZoom(nextZoom);
       zoomRef.current = nextZoom;
-
-      container.scrollLeft = Math.max(0, targetScrollLeft);
-      container.scrollTop = Math.max(0, targetScrollTop);
     };
 
     container.addEventListener('wheel', onWheel, { passive: false });
@@ -187,6 +205,7 @@ export default function MillionPixelGridPage() {
     offscreen.width = bounds.w;
     offscreen.height = bounds.h;
     const octx = offscreen.getContext('2d');
+    octx.imageSmoothingEnabled = false;
     octx.clearRect(0, 0, bounds.w, bounds.h);
 
     for (const [key, hex] of Object.entries(pxMap)) {
@@ -207,8 +226,13 @@ export default function MillionPixelGridPage() {
     });
 
   const drawSingleBlock = (ctx, b, cacheKeyPrefix = 'db') => {
+    const bx = Math.round(b.x);
+    const by = Math.round(b.y);
+    const bw = Math.round(b.w);
+    const bh = Math.round(b.h);
+
     if (b.mode === 'image' && b.image_data) {
-      const cacheKey = `${cacheKeyPrefix}-${b.id || `${b.x}-${b.y}-${b.w}-${b.h}`}`;
+      const cacheKey = `${cacheKeyPrefix}-${b.id || `${bx}-${by}-${bw}-${bh}`}`;
       let img = imageCacheRef.current.get(cacheKey);
       if (!img) {
         img = new Image();
@@ -219,14 +243,14 @@ export default function MillionPixelGridPage() {
         imageCacheRef.current.set(cacheKey, img);
       }
       if (img.complete && img.naturalWidth > 0) {
-        ctx.drawImage(img, b.x, b.y, b.w, b.h);
+        ctx.drawImage(img, bx, by, bw, bh);
       } else {
         ctx.fillStyle = b.color || '#64748b';
-        ctx.fillRect(b.x, b.y, b.w, b.h);
+        ctx.fillRect(bx, by, bw, bh);
       }
     } else {
       ctx.fillStyle = b.color || '#3b82f6';
-      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillRect(bx, by, bw, bh);
     }
   };
 
@@ -245,11 +269,12 @@ export default function MillionPixelGridPage() {
 
     for (const sb of stagedBlocks) {
       drawSingleBlock(ctx, sb, 'staged');
+      ctx.save();
       ctx.lineWidth = Math.max(1, 1.5 / zoom);
       ctx.setLineDash([4 / zoom, 3 / zoom]);
       ctx.strokeStyle = '#38bdf8';
       ctx.strokeRect(sb.x, sb.y, sb.w, sb.h);
-      ctx.setLineDash([]);
+      ctx.restore();
     }
 
     if (toolMode === 'draw') {
@@ -257,10 +282,9 @@ export default function MillionPixelGridPage() {
         const [pxStr, pyStr] = key.split(',');
         const px = Number(pxStr);
         const py = Number(pyStr);
-        const lockedHit = isBlockOverlapping(px, py, 1, 1);
         ctx.fillStyle = hex;
         ctx.fillRect(px, py, 1, 1);
-        if (lockedHit) {
+        if (isBlockOverlapping(px, py, 1, 1)) {
           ctx.fillStyle = 'rgba(250, 204, 21, 0.55)';
           ctx.fillRect(px, py, 1, 1);
         }
@@ -269,11 +293,12 @@ export default function MillionPixelGridPage() {
       const bounds = getDrawnBounds(drawnPixels);
       if (bounds) {
         const overlap = hasDrawnOverlap(drawnPixels);
+        ctx.save();
         ctx.lineWidth = Math.max(1, 1.5 / zoom);
         ctx.setLineDash([3 / zoom, 2 / zoom]);
         ctx.strokeStyle = overlap ? '#facc15' : '#22c55e';
         ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
-        ctx.setLineDash([]);
+        ctx.restore();
       }
     } else if (!eraserActive) {
       const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks);
@@ -284,22 +309,25 @@ export default function MillionPixelGridPage() {
           ctx.drawImage(preview, box.x, box.y, box.w, box.h);
         }
       } else {
+        ctx.save();
         ctx.fillStyle = selectedColor;
         ctx.globalAlpha = 0.65;
         ctx.fillRect(box.x, box.y, box.w, box.h);
-        ctx.globalAlpha = 1;
+        ctx.restore();
       }
 
+      ctx.save();
       ctx.lineWidth = Math.max(1, 2 / zoom);
       ctx.setLineDash([4 / zoom, 3 / zoom]);
       ctx.strokeStyle = overlap ? '#facc15' : '#ef4444';
       ctx.strokeRect(box.x, box.y, box.w, box.h);
-      ctx.setLineDash([]);
+      ctx.restore();
     }
 
-    // Light grid lines drawn over the canvas so snapped cells are clearly visible
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
-    ctx.lineWidth = 0.55 / zoom;
+    // Light grid lines drawn cleanly over integer cell boundaries
+    ctx.save();
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+    ctx.lineWidth = Math.min(0.12, 0.6 / zoom);
     ctx.beginPath();
     for (let i = 0; i <= GRID_SIZE; i += 10) {
       ctx.moveTo(i, 0);
@@ -309,9 +337,9 @@ export default function MillionPixelGridPage() {
     }
     ctx.stroke();
 
-    if (zoom >= 1.5) {
-      ctx.strokeStyle = 'rgba(15, 23, 42, 0.22)';
-      ctx.lineWidth = 0.25 / zoom;
+    if (zoom >= 2) {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.18)';
+      ctx.lineWidth = Math.min(0.06, 0.35 / zoom);
       ctx.beginPath();
       for (let i = 0; i <= GRID_SIZE; i++) {
         ctx.moveTo(i, 0);
@@ -321,9 +349,9 @@ export default function MillionPixelGridPage() {
       }
       ctx.stroke();
     }
+    ctx.restore();
   }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels, eraserActive]);
 
-  // Snap pointer coordinates directly to integer 1x1 cells on the 1000x1000 grid
   const getSnappedGridCoords = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
     const scaleX = GRID_SIZE / rect.width;
@@ -599,8 +627,8 @@ export default function MillionPixelGridPage() {
             <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
               {toolMode === 'draw'
-                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch to zoom into cursor`
-                : 'Drag or click on the snapped grid to place blocks • Scroll/pinch to zoom into cursor'}
+                ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`
+                : `Drag or click on the snapped grid to place blocks • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
@@ -802,9 +830,9 @@ export default function MillionPixelGridPage() {
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginBottom: '8px' }}>
-          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.05).toFixed(2))))}>-</button>
+          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.1).toFixed(2))))}>-</button>
           <span style={{ fontSize: '13px', padding: '0 6px' }}>{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => setZoom((z) => Math.min(4, Number((z + 0.05).toFixed(2))))}>+</button>
+          <button type="button" onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Number((z + 0.1).toFixed(2))))}>+</button>
           <button type="button" onClick={() => setZoom(0.75)}>Fit</button>
         </div>
 
@@ -817,8 +845,6 @@ export default function MillionPixelGridPage() {
             padding: '24px',
             borderRadius: '10px',
             border: '1px solid #1e293b',
-            display: 'flex',
-            justifyContent: 'center',
           }}
         >
           <canvas
@@ -830,10 +856,10 @@ export default function MillionPixelGridPage() {
             style={{
               width: `${GRID_SIZE * zoom}px`,
               height: `${GRID_SIZE * zoom}px`,
+              margin: '0 auto',
               imageRendering: 'pixelated',
               cursor: toolMode === 'draw' ? 'crosshair' : 'pointer',
               display: 'block',
-              flexShrink: 0,
             }}
           />
         </div>
