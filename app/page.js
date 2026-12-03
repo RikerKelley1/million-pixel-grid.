@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-// Fixed palette so colors are consistent and reusable
 const COLOR_PALETTE = [
   { name: 'Red', hex: '#ef4444' },
   { name: 'Orange', hex: '#f97316' },
@@ -22,33 +21,28 @@ export default function Home() {
   const canvasRef = useRef(null);
   const viewportRef = useRef(null);
 
-  // Camera & zoom state
   const [zoom, setZoom] = useState(0.75);
   const [isPanning, setIsPanning] = useState(false);
   const [panStart, setPanStart] = useState({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [isHoveringGrid, setIsHoveringGrid] = useState(false);
 
-  // Selection box state
   const [selection, setSelection] = useState({ x: 450, y: 450, w: 100, h: 100 });
   const [isDraggingBox, setIsDraggingBox] = useState(false);
   const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
   const [hoverCoords, setHoverCoords] = useState({ x: 0, y: 0 });
 
-  // Tool & customization state: 'color' | 'image' | 'eraser'
   const [tool, setTool] = useState('color');
-  const [selectedColor, setSelectedColor] = useState(COLOR_PALETTE[7].hex); // Blue
+  const [selectedColor, setSelectedColor] = useState(COLOR_PALETTE[7].hex);
   const [uploadedImg, setUploadedImg] = useState(null);
-  const [imgAspect, setImgAspect] = useState(1); // width / height
+  const [imgAspect, setImgAspect] = useState(1);
   const [fileName, setFileName] = useState('');
   const [isErasingDrag, setIsErasingDrag] = useState(false);
 
-  // Placed blocks
   const [placedBlocks, setPlacedBlocks] = useState([]);
 
   const pixelsUsed = placedBlocks.reduce((sum, b) => sum + b.w * b.h, 0);
 
-  // Track Spacebar for panning
   useEffect(() => {
     const down = (e) => {
       if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') {
@@ -67,7 +61,6 @@ export default function Home() {
     };
   }, []);
 
-  // Convert pointer event to 0..999 grid coordinate
   const clientToGrid = (clientX, clientY) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
@@ -80,7 +73,6 @@ export default function Home() {
     };
   };
 
-  // Smooth zoom centered on viewport
   const changeZoom = (newZoom) => {
     const clamped = Math.max(0.4, Math.min(16, Number(newZoom.toFixed(2))));
     const vp = viewportRef.current;
@@ -99,7 +91,6 @@ export default function Home() {
     });
   };
 
-  // Fit dimensions to image's natural aspect ratio so no extra empty pixels are counted
   const fitToAspectRatio = (baseSize, aspect) => {
     const safeSize = Math.max(1, Math.min(1000, Number(baseSize) || 1));
     let w = safeSize;
@@ -138,7 +129,6 @@ export default function Home() {
         setImgAspect(aspect);
         setTool('image');
 
-        // Automatically adjust selection box to match image proportions
         const currentMax = Math.max(selection.w, selection.h, 50);
         const fitted = fitToAspectRatio(currentMax, aspect);
         setSelection((prev) => ({
@@ -181,7 +171,6 @@ export default function Home() {
     }));
   };
 
-  // Erase block under a grid point
   const eraseAtPoint = (pt) => {
     setPlacedBlocks((prev) => {
       for (let i = prev.length - 1; i >= 0; i--) {
@@ -194,7 +183,6 @@ export default function Home() {
     });
   };
 
-  // Render the 1000x1000 canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -203,7 +191,6 @@ export default function Home() {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, 1000, 1000);
 
-    // Subtle grid lines when zoomed in
     if (zoom >= 6) {
       ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
       ctx.lineWidth = 0.08;
@@ -232,7 +219,6 @@ export default function Home() {
       }
     }
 
-    // Draw placed blocks
     placedBlocks.forEach((b) => {
       if (b.tool === 'image' && b.img) {
         ctx.drawImage(b.img, b.x, b.y, b.w, b.h);
@@ -242,7 +228,6 @@ export default function Home() {
       }
     });
 
-    // Only show placement preview while cursor is on the grid and not using eraser
     if (isHoveringGrid && tool !== 'eraser') {
       ctx.save();
       if (tool === 'image' && uploadedImg) {
@@ -251,4 +236,104 @@ export default function Home() {
       } else {
         ctx.fillStyle = selectedColor;
         ctx.globalAlpha = 0.75;
-        ctx.fillRect(selection.x, selection.y
+        ctx.fillRect(selection.x, selection.y, selection.w, selection.h);
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = Math.max(0.6, 2 / zoom);
+      ctx.setLineDash([4 / zoom, 3 / zoom]);
+      ctx.strokeRect(selection.x, selection.y, selection.w, selection.h);
+      ctx.restore();
+    }
+
+    if (isHoveringGrid && tool === 'eraser') {
+      ctx.save();
+      ctx.strokeStyle = '#dc2626';
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.2)';
+      ctx.lineWidth = Math.max(0.6, 2 / zoom);
+      ctx.fillRect(hoverCoords.x, hoverCoords.y, 1, 1);
+      ctx.strokeRect(hoverCoords.x, hoverCoords.y, 1, 1);
+      ctx.restore();
+    }
+  }, [zoom, selection, tool, selectedColor, uploadedImg, placedBlocks, isHoveringGrid, hoverCoords]);
+
+  const handleMouseDown = (e) => {
+    if (e.button === 2) return;
+    const vp = viewportRef.current;
+
+    if (e.button === 1 || spacePressed) {
+      setIsPanning(true);
+      setPanStart({
+        x: e.clientX,
+        y: e.clientY,
+        scrollLeft: vp.scrollLeft,
+        scrollTop: vp.scrollTop,
+      });
+      return;
+    }
+
+    const pt = clientToGrid(e.clientX, e.clientY);
+
+    if (tool === 'eraser') {
+      setIsErasingDrag(true);
+      eraseAtPoint(pt);
+      return;
+    }
+
+    const insideBox =
+      pt.x >= selection.x &&
+      pt.x <= selection.x + selection.w &&
+      pt.y >= selection.y &&
+      pt.y <= selection.y + selection.h;
+
+    if (insideBox) {
+      setIsDraggingBox(true);
+      setDragOffset({ x: pt.x - selection.x, y: pt.y - selection.y });
+    } else {
+      const newX = Math.max(0, Math.min(1000 - selection.w, pt.x - Math.floor(selection.w / 2)));
+      const newY = Math.max(0, Math.min(1000 - selection.h, pt.y - Math.floor(selection.h / 2)));
+      setSelection((prev) => ({ ...prev, x: newX, y: newY }));
+      setIsDraggingBox(true);
+      setDragOffset({ x: pt.x - newX, y: pt.y - newY });
+    }
+  };
+
+  const handleMouseMove = (e) => {
+    if (isPanning) {
+      const vp = viewportRef.current;
+      vp.scrollLeft = panStart.scrollLeft - (e.clientX - panStart.x);
+      vp.scrollTop = panStart.scrollTop - (e.clientY - panStart.y);
+      return;
+    }
+
+    const pt = clientToGrid(e.clientX, e.clientY);
+    setHoverCoords(pt);
+
+    if (tool === 'eraser' && isErasingDrag) {
+      eraseAtPoint(pt);
+      return;
+    }
+
+    if (isDraggingBox) {
+      const nextX = Math.max(0, Math.min(1000 - selection.w, pt.x - dragOffset.x));
+      const nextY = Math.max(0, Math.min(1000 - selection.h, pt.y - dragOffset.y));
+      setSelection((prev) => ({ ...prev, x: nextX, y: nextY }));
+    }
+  };
+
+  const handleMouseUp = () => {
+    setIsPanning(false);
+    setIsDraggingBox(false);
+    setIsErasingDrag(false);
+  };
+
+  const handleContextMenu = (e) => {
+    e.preventDefault();
+    eraseAtPoint(clientToGrid(e.clientX, e.clientY));
+  };
+
+  const handlePlaceBlock = () => {
+    setPlacedBlocks((prev) => [
+      ...prev,
+      {
+        id: Date.now
