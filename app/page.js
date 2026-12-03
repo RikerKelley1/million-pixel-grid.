@@ -16,7 +16,7 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 'box' = block selection & multi-block staging | 'draw' = freehand pixel art brush
+  // 'box' = click-to-place blocks | 'draw' = freehand pixel art brush
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
@@ -37,8 +37,6 @@ export default function MillionPixelGridPage() {
   const canvasRef = useRef(null);
   const imageCacheRef = useRef(new Map());
   const isPaintingRef = useRef(false);
-  const isDraggingBoxRef = useRef(false);
-  const boxDragStartRef = useRef(null);
   const lastCellRef = useRef(null);
 
   const loadBlocks = async () => {
@@ -117,6 +115,9 @@ export default function MillionPixelGridPage() {
 
   const rectsOverlap = (a, b) =>
     a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+  const pointInRect = (px, py, r) =>
+    px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h;
 
   const isBlockOverlapping = (x, y, w, h, extraList = []) => {
     const candidate = { x, y, w, h };
@@ -215,7 +216,6 @@ export default function MillionPixelGridPage() {
       drawSingleBlock(ctx, b, 'locked');
     }
 
-    // Draw staged (not-yet-paid) blocks
     for (const sb of stagedBlocks) {
       drawSingleBlock(ctx, sb, 'staged');
       ctx.lineWidth = Math.max(1, 1.5 / zoom);
@@ -248,7 +248,7 @@ export default function MillionPixelGridPage() {
         ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
         ctx.setLineDash([]);
       }
-    } else {
+    } else if (!eraserActive) {
       const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks);
       if (mode === 'image' && imageData) {
         const preview = new Image();
@@ -269,7 +269,7 @@ export default function MillionPixelGridPage() {
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([]);
     }
-  }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels]);
+  }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels, eraserActive]);
 
   const getGridCoords = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -332,31 +332,12 @@ export default function MillionPixelGridPage() {
     });
   };
 
-  const handleStageCurrentBox = () => {
-    setErrorMsg('');
-    if (isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks)) {
-      setErrorMsg('That block overlaps an already-locked or staged block.');
-      return;
-    }
-    const newStaged = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      x: box.x,
-      y: box.y,
-      w: box.w,
-      h: box.h,
-      mode,
-      color: selectedColor,
-      imageData: mode === 'image' ? imageData : null,
-    };
-    setStagedBlocks((prev) => [...prev, newStaged]);
-  };
-
   const handleCanvasMouseDown = (e) => {
     if (e.button !== 0) return;
     const { x, y } = getGridCoords(e);
+    setErrorMsg('');
 
     if (toolMode === 'draw') {
-      setErrorMsg('');
       isPaintingRef.current = true;
       lastCellRef.current = { x, y };
       const strokeValue = eraserActive ? null : selectedColor;
@@ -364,47 +345,62 @@ export default function MillionPixelGridPage() {
       return;
     }
 
+    // Eraser in Block Select mode: remove staged block if clicked, or warn if permanent
     if (eraserActive) {
-      setErrorMsg('Purchased blocks are permanently locked and cannot be erased.');
+      const hitStagedIndex = [...stagedBlocks]
+        .reverse()
+        .findIndex((sb) => pointInRect(x, y, sb));
+      if (hitStagedIndex !== -1) {
+        const actualIndex = stagedBlocks.length - 1 - hitStagedIndex;
+        setStagedBlocks((prev) => prev.filter((_, idx) => idx !== actualIndex));
+        return;
+      }
+      const hitPermanent = blocks.some((b) => pointInRect(x, y, b));
+      if (hitPermanent) {
+        setErrorMsg('Purchased blocks are permanently locked and cannot be erased.');
+      }
       return;
     }
 
-    isDraggingBoxRef.current = true;
-    boxDragStartRef.current = { x, y, w: box.w, h: box.h };
+    // Left-click places a block right at cursor and adds it to placed/staged blocks
     const clampedW = Math.min(box.w, GRID_SIZE - x);
     const clampedH = Math.min(box.h, GRID_SIZE - y);
     setBox({ x, y, w: clampedW, h: clampedH });
-  };
 
-  const handleCanvasMouseMove = (e) => {
-    const pt = getGridCoords(e);
-
-    if (toolMode === 'draw' && isPaintingRef.current) {
-      const startPt = lastCellRef.current || pt;
-      const strokeValue = eraserActive ? null : selectedColor;
-      paintStroke(startPt, pt, brushSize, strokeValue);
-      lastCellRef.current = pt;
+    if (isBlockOverlapping(x, y, clampedW, clampedH, stagedBlocks)) {
+      setErrorMsg('Cannot place block here because it overlaps an existing or placed block.');
       return;
     }
 
-    if (toolMode === 'box' && isDraggingBoxRef.current && boxDragStartRef.current) {
-      const desiredW = boxDragStartRef.current.w;
-      const desiredH = boxDragStartRef.current.h;
-      const clampedW = Math.min(desiredW, GRID_SIZE - pt.x);
-      const clampedH = Math.min(desiredH, GRID_SIZE - pt.y);
-      setBox({ x: pt.x, y: pt.y, w: clampedW, h: clampedH });
-    }
+    const placedBlock = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      x,
+      y,
+      w: clampedW,
+      h: clampedH,
+      mode,
+      color: selectedColor,
+      imageData: mode === 'image' ? imageData : null,
+    };
+    setStagedBlocks((prev) => [...prev, placedBlock]);
+  };
+
+  const handleCanvasMouseMove = (e) => {
+    if (toolMode !== 'draw' || !isPaintingRef.current) return;
+    const pt = getGridCoords(e);
+    const startPt = lastCellRef.current || pt;
+    const strokeValue = eraserActive ? null : selectedColor;
+    paintStroke(startPt, pt, brushSize, strokeValue);
+    lastCellRef.current = pt;
   };
 
   useEffect(() => {
-    const stopInteractions = () => {
+    const stopPainting = () => {
       isPaintingRef.current = false;
-      isDraggingBoxRef.current = false;
-      boxDragStartRef.current = null;
       lastCellRef.current = null;
     };
-    window.addEventListener('mouseup', stopInteractions);
-    return () => window.removeEventListener('mouseup', stopInteractions);
+    window.addEventListener('mouseup', stopPainting);
+    return () => window.removeEventListener('mouseup', stopPainting);
   }, []);
 
   const handleImageUpload = (e) => {
@@ -454,7 +450,7 @@ export default function MillionPixelGridPage() {
       } else if (stagedBlocks.length > 0) {
         for (const sb of stagedBlocks) {
           if (isBlockOverlapping(sb.x, sb.y, sb.w, sb.h)) {
-            setErrorMsg('One of your staged blocks overlaps already-locked pixels.');
+            setErrorMsg('One of your placed blocks overlaps already-locked pixels.');
             return;
           }
         }
@@ -530,7 +526,7 @@ export default function MillionPixelGridPage() {
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
               {toolMode === 'draw'
                 ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch over grid to zoom`
-                : 'Click/drag to position a block, hit + Stage for multiple blocks, then Buy & Lock'}
+                : 'Left-click on the grid to place blocks • Use Eraser to remove unpurchased blocks'}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
@@ -623,55 +619,22 @@ export default function MillionPixelGridPage() {
                 onChange={(e) => setBox((prev) => ({ ...prev, h: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
                 style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
               />
-              <button
-                type="button"
-                onClick={handleStageCurrentBox}
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: '6px',
-                  border: '1px solid #38bdf8',
-                  background: '#0c4a6e',
-                  color: '#e0f2fe',
-                  cursor: 'pointer',
-                  fontSize: '12px',
-                  fontWeight: 'bold',
-                }}
-              >
-                + Stage ({stagedBlocks.length})
-              </button>
               {stagedBlocks.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setStagedBlocks((prev) => prev.slice(0, -1))}
-                    style={{
-                      padding: '6px 8px',
-                      borderRadius: '6px',
-                      border: '1px solid #475569',
-                      background: '#0f172a',
-                      color: '#e2e8f0',
-                      cursor: 'pointer',
-                      fontSize: '12px',
-                    }}
-                  >
-                    Undo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStagedBlocks([])}
-                    style={{
-                      padding: '6px 8px',
-                      borderRadius: '6px',
-                      border: '1px solid #475569',
-                      background: '#0f172a',
-                      color: '#e2e8f0',
-                      cursor: 'pointer',
-                      fontSize: '12px',
-                    }}
-                  >
-                    Clear Staged
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={() => setStagedBlocks([])}
+                  style={{
+                    padding: '6px 8px',
+                    borderRadius: '6px',
+                    border: '1px solid #475569',
+                    background: '#0f172a',
+                    color: '#e2e8f0',
+                    cursor: 'pointer',
+                    fontSize: '12px',
+                  }}
+                >
+                  Clear ({stagedBlocks.length})
+                </button>
               )}
             </>
           ) : (
