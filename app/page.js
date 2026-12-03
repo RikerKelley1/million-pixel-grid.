@@ -18,6 +18,7 @@ export default function MillionPixelGridPage() {
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
+  const [cursorCoords, setCursorCoords] = useState(null);
 
   // 'box' = block selection & multi-block placement | 'draw' = freehand pixel art brush | 'pan' = grab & scroll grid
   const [toolMode, setToolMode] = useState('box');
@@ -460,6 +461,7 @@ export default function MillionPixelGridPage() {
     }
 
     const { x, y } = getSnappedGridCoords(e);
+    setCursorCoords({ x, y });
 
     if (toolMode === 'draw') {
       isPaintingRef.current = true;
@@ -493,6 +495,9 @@ export default function MillionPixelGridPage() {
   };
 
   const handleCanvasMouseMove = (e) => {
+    const pt = getSnappedGridCoords(e);
+    setCursorCoords(pt);
+
     if (toolMode === 'pan' && isPanningRef.current) {
       const container = gridContainerRef.current;
       if (!container) return;
@@ -502,8 +507,6 @@ export default function MillionPixelGridPage() {
       container.scrollTop = Math.max(0, panStartRef.current.scrollTop - dy);
       return;
     }
-
-    const pt = getSnappedGridCoords(e);
 
     if (toolMode === 'draw' && isPaintingRef.current) {
       const startPt = lastCellRef.current || pt;
@@ -663,7 +666,7 @@ export default function MillionPixelGridPage() {
   return (
     <div style={{ minHeight: '100vh', background: '#0b1120', color: '#f8fafc', padding: '20px', fontFamily: 'sans-serif' }}>
       <div style={{ maxWidth: '1120px', margin: '0 auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px' }}>
           <div>
             <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
@@ -674,10 +677,18 @@ export default function MillionPixelGridPage() {
                   : `Drag or click on the snapped grid to place blocks • Scroll/pinch up to ${MAX_ZOOM * 100}% at cursor`}
             </p>
           </div>
-          <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
-            <div style={{ fontSize: '10px', color: '#94a3b8', letterSpacing: '0.05em' }}>LOCKED PIXELS</div>
-            <div style={{ fontSize: '18px', fontWeight: 'bold' }}>
-              {lockedPixels.toLocaleString()} / 1,000,000
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+            <div style={{ background: '#1e293b', padding: '10px 14px', borderRadius: '8px', textAlign: 'right', minWidth: '124px' }}>
+              <div style={{ fontSize: '10px', color: '#94a3b8', letterSpacing: '0.05em' }}>CURSOR COORDS</div>
+              <div style={{ fontSize: '15px', fontWeight: 'bold', fontVariantNumeric: 'tabular-nums' }}>
+                {cursorCoords ? `(${cursorCoords.x}, ${cursorCoords.y})` : '---, ---'}
+              </div>
+            </div>
+            <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
+              <div style={{ fontSize: '10px', color: '#94a3b8', letterSpacing: '0.05em' }}>LOCKED PIXELS</div>
+              <div style={{ fontSize: '18px', fontWeight: 'bold' }}>
+                {lockedPixels.toLocaleString()} / 1,000,000
+              </div>
             </div>
           </div>
         </div>
@@ -917,6 +928,7 @@ export default function MillionPixelGridPage() {
             height={GRID_SIZE}
             onMouseDown={handleCanvasMouseDown}
             onMouseMove={handleCanvasMouseMove}
+            onMouseLeave={() => setCursorCoords(null)}
             style={{
               width: `${GRID_SIZE * zoom}px`,
               height: `${GRID_SIZE * zoom}px`,
