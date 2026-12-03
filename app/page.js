@@ -353,8 +353,8 @@ export default function Home() {
     setMovedWhileDown(false);
     setErasing(false);
   };
-
-  const pixelTotal = box.w * box.h;
+  
+const pixelTotal = box.w * box.h;
   const priceDollars = Math.max(0.5, pixelTotal * 0.01).toFixed(2);
 
   return (
