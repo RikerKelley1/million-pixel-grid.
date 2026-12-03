@@ -34,7 +34,7 @@ export default function MillionPixelGridPage() {
   const zoomRef = useRef(0.75);
   zoomRef.current = zoom;
 
-  const pendingAnchorRef = useRef(null);
+  const pendingScrollRef = useRef(null);
   const gridContainerRef = useRef(null);
   const canvasRef = useRef(null);
   const imageCacheRef = useRef(new Map());
@@ -101,27 +101,18 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Apply scroll adjustment after React updates the canvas dimensions for the new zoom
+  // Apply computed scroll position right after canvas size updates
   useEffect(() => {
-    const anchor = pendingAnchorRef.current;
+    const pending = pendingScrollRef.current;
     const container = gridContainerRef.current;
-    const canvas = canvasRef.current;
-    if (!anchor || !container || !canvas) return;
-    pendingAnchorRef.current = null;
+    if (!pending || !container) return;
+    pendingScrollRef.current = null;
 
-    const cRect = canvas.getBoundingClientRect();
-    const vRect = container.getBoundingClientRect();
-    const currentPointerCanvasX = cRect.left - vRect.left + container.scrollLeft + anchor.pointerViewX;
-    const currentPointerCanvasY = cRect.top - vRect.top + container.scrollTop + anchor.pointerViewY;
-
-    const targetCanvasX = anchor.gridX * zoom;
-    const targetCanvasY = anchor.gridY * zoom;
-
-    container.scrollLeft = Math.max(0, currentPointerCanvasX + targetCanvasX - (anchor.gridX * anchor.oldZoom) - anchor.pointerViewX);
-    container.scrollTop = Math.max(0, currentPointerCanvasY + targetCanvasY - (anchor.gridY * anchor.oldZoom) - anchor.pointerViewY);
+    container.scrollLeft = Math.max(0, pending.nextScrollLeft);
+    container.scrollTop = Math.max(0, pending.nextScrollTop);
   }, [zoom]);
 
-  // Mousepad / wheel zoom anchored at cursor position up to 1000% (10x)
+  // Gentle cursor-following zoom up to 1000% (10x)
   useEffect(() => {
     const container = gridContainerRef.current;
     const canvas = canvasRef.current;
@@ -130,24 +121,40 @@ export default function MillionPixelGridPage() {
     const onWheel = (e) => {
       e.preventDefault();
       const oldZoom = zoomRef.current;
-      const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-      const nextZoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((oldZoom * factor).toFixed(3))));
+      const step = 0.02;
+      const delta = e.deltaY < 0 ? step : -step;
+      const nextZoom = Math.max(0.25, Math.min(MAX_ZOOM, Number((oldZoom + delta).toFixed(2))));
       if (nextZoom === oldZoom) return;
 
       const cRect = canvas.getBoundingClientRect();
       const vRect = container.getBoundingClientRect();
 
-      const gridX = Math.max(0, Math.min(GRID_SIZE, (e.clientX - cRect.left) / oldZoom));
-      const gridY = Math.max(0, Math.min(GRID_SIZE, (e.clientY - cRect.top) / oldZoom));
-      const pointerViewX = e.clientX - vRect.left;
-      const pointerViewY = e.clientY - vRect.top;
+      // Cursor offset inside the visible scroll container
+      const cursorInViewX = e.clientX - vRect.left;
+      const cursorInViewY = e.clientY - vRect.top;
 
-      pendingAnchorRef.current = {
-        gridX,
-        gridY,
-        pointerViewX,
-        pointerViewY,
-        oldZoom,
+      // Cursor position in scroll-content coordinates before zoom
+      const contentX = container.scrollLeft + cursorInViewX;
+      const contentY = container.scrollTop + cursorInViewY;
+
+      // Where the canvas starts inside the scroll container
+      const canvasLeftInContent = cRect.left - vRect.left + container.scrollLeft;
+      const canvasTopInContent = cRect.top - vRect.top + container.scrollTop;
+
+      // Position relative to the canvas before zoom
+      const relCanvasX = contentX - canvasLeftInContent;
+      const relCanvasY = contentY - canvasTopInContent;
+
+      const scaleRatio = nextZoom / oldZoom;
+      const nextRelCanvasX = relCanvasX * scaleRatio;
+      const nextRelCanvasY = relCanvasY * scaleRatio;
+
+      const nextContentX = canvasLeftInContent + nextRelCanvasX;
+      const nextContentY = canvasTopInContent + nextRelCanvasY;
+
+      pendingScrollRef.current = {
+        nextScrollLeft: nextContentX - cursorInViewX,
+        nextScrollTop: nextContentY - cursorInViewY,
       };
 
       setZoom(nextZoom);
