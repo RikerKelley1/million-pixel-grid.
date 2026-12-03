@@ -383,7 +383,7 @@ const pixelTotal = box.w * box.h;
           <input type="number" min={1} max={1000} value={box.w} onChange={(e) => onSizeChange(e.target.value, box.h, 'w')} style={inp} />
           <span>×</span>
           <input type="number" min={1} max={1000} value={box.h} onChange={(e) => onSizeChange(box.w, e.target.value, 'h')} style={inp} />
-          <span style={{ fontSize: '12px', color: '#94a3b8' }}>({pixelTotal.toLocaleString()} px • ${priceDollars})</span>
+          <span style={{ fontSize: '12px', color: '#94a3b8' }}>({pixelTotal.toLocaleString()} px • $1/block)</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', maxWidth: '340px' }}>
