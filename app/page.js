@@ -30,11 +30,75 @@ export default function Home() {
   const [mode, setMode] = useState('color');
   const [color, setColor] = useState('#3b82f6');
   const [img, setImg] = useState(null);
+  const [imgDataUrl, setImgDataUrl] = useState('');
   const [ratio, setRatio] = useState(1);
   const [erasing, setErasing] = useState(false);
   const [blocks, setBlocks] = useState([]);
+  const [statusMsg, setStatusMsg] = useState('');
+  const [checkingOut, setCheckingOut] = useState(false);
 
   const usedPixels = blocks.reduce((sum, b) => sum + b.w * b.h, 0);
+
+  // Load locked blocks from Supabase on page load
+  const loadBlocks = async () => {
+    try {
+      const res = await fetch('/api/blocks', { cache: 'no-store' });
+      const data = await res.json();
+      if (!Array.isArray(data.blocks)) return;
+
+      const hydrated = await Promise.all(
+        data.blocks.map(
+          (b) =>
+            new Promise((resolve) => {
+              if (b.mode === 'image' && b.image_data) {
+                const el = new Image();
+                el.onload = () => resolve({ ...b, img: el, locked: true });
+                el.onerror = () => resolve({ ...b, locked: true });
+                el.src = b.image_data;
+              } else {
+                resolve({ ...b, locked: true });
+              }
+            })
+        )
+      );
+      setBlocks(hydrated);
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadBlocks();
+
+    // Handle return from Stripe Checkout
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('paid') === '1') {
+      const pendingRaw = sessionStorage.getItem('pendingPixelPurchase');
+      if (pendingRaw) {
+        const pending = JSON.parse(pendingRaw);
+        sessionStorage.removeItem('pendingPixelPurchase');
+        fetch('/api/blocks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...pending,
+            stripeSessionId: params.get('session_id') || String(Date.now()),
+          }),
+        })
+          .then((r) => r.json())
+          .then((res) => {
+            if (res.error) setStatusMsg(res.error);
+            else setStatusMsg('Payment complete! Your pixels are now permanently locked.');
+            loadBlocks();
+          });
+      } else {
+        setStatusMsg('Payment complete!');
+        loadBlocks();
+      }
+      window.history.replaceState({}, '', '/');
+    } else if (params.get('canceled') === '1') {
+      setStatusMsg('Checkout canceled — no pixels were locked.');
+      window.history.replaceState({}, '', '/');
+    }
+  }, []);
 
   useEffect(() => {
     const down = (e) => {
@@ -90,11 +154,13 @@ export default function Home() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      const dataUrl = String(reader.result || '');
       const pic = new Image();
       pic.onload = () => {
         const r = pic.naturalWidth && pic.naturalHeight ? pic.naturalWidth / pic.naturalHeight : 1;
         const fitted = fitSize(Math.max(box.w, box.h, 50), r);
         setImg(pic);
+        setImgDataUrl(dataUrl);
         setRatio(r);
         setMode('image');
         setBox((b) => ({
@@ -105,7 +171,7 @@ export default function Home() {
           h: fitted.h,
         }));
       };
-      pic.src = reader.result;
+      pic.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -128,15 +194,74 @@ export default function Home() {
     setBox((b) => ({ ...b, x: Math.min(b.x, 1000 - w), y: Math.min(b.y, 1000 - h), w, h }));
   };
 
-  const placeAt = (targetBox) => {
-    setBlocks((prev) => [...prev, { id: Date.now() + Math.random(), ...targetBox, mode, color, img }]);
+  const isOverlappingLocked = (candidate) =>
+    blocks.some(
+      (b) =>
+        b.locked &&
+        candidate.x < b.x + b.w &&
+        candidate.x + candidate.w > b.x &&
+        candidate.y < b.y + b.h &&
+        candidate.y + candidate.h > b.y
+    );
+
+  // Start Stripe Checkout for the selected pixels
+  const startCheckout = async () => {
+    if (isOverlappingLocked(box)) {
+      setStatusMsg('That spot overlaps already-locked pixels. Move your selection first.');
+      return;
+    }
+    setCheckingOut(true);
+    setStatusMsg('');
+    try {
+      sessionStorage.setItem(
+        'pendingPixelPurchase',
+        JSON.stringify({
+          x: box.x,
+          y: box.y,
+          w: box.w,
+          h: box.h,
+          mode,
+          color,
+          imageData: mode === 'image' ? imgDataUrl : '',
+        })
+      );
+      const res = await fetch('/api/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          x: box.x,
+          y: box.y,
+          w: box.w,
+          h: box.h,
+          mode,
+          color,
+          imageData: mode === 'image' ? imgDataUrl : '',
+          origin: window.location.origin,
+        }),
+      });
+      const data = await res.json();
+      if (data.url) {
+        window.location.href = data.url;
+      } else {
+        setStatusMsg(data.error || 'Could not start Stripe checkout.');
+        setCheckingOut(false);
+      }
+    } catch (err) {
+      setStatusMsg(err.message);
+      setCheckingOut(false);
+    }
   };
 
+  // Only unlocked preview blocks can be erased; locked purchased blocks cannot be removed
   const erasePoint = (pt) => {
     setBlocks((prev) => {
       for (let i = prev.length - 1; i >= 0; i--) {
         const b = prev[i];
         if (pt.x >= b.x && pt.x < b.x + b.w && pt.y >= b.y && pt.y < b.y + b.h) {
+          if (b.locked) {
+            setStatusMsg('Those pixels are locked because they were purchased.');
+            return prev;
+          }
           return prev.filter((_, idx) => idx !== i);
         }
       }
@@ -165,6 +290,7 @@ export default function Home() {
     });
 
     if (mode !== 'eraser') {
+      const conflict = isOverlappingLocked(box);
       ctx.save();
       if (mode === 'image' && img) {
         ctx.globalAlpha = 0.9;
@@ -175,7 +301,7 @@ export default function Home() {
         ctx.fillRect(box.x, box.y, box.w, box.h);
       }
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = '#ef4444';
+      ctx.strokeStyle = conflict ? '#facc15' : '#ef4444';
       ctx.lineWidth = Math.max(0.6, 2 / zoom);
       ctx.setLineDash([4 / zoom, 3 / zoom]);
       ctx.strokeRect(box.x, box.y, box.w, box.h);
@@ -222,14 +348,14 @@ export default function Home() {
   };
 
   const onUp = () => {
-    if (dragging && !movedWhileDown && mode !== 'eraser') {
-      placeAt(box);
-    }
     setPanning(false);
     setDragging(false);
     setMovedWhileDown(false);
     setErasing(false);
   };
+
+  const pixelTotal = box.w * box.h;
+  const priceDollars = Math.max(0.5, pixelTotal * 0.01).toFixed(2);
 
   return (
     <div style={{ minHeight: '100vh', padding: '16px 20px', display: 'flex', flexDirection: 'column', alignItems: 'center', boxSizing: 'border-box' }}>
@@ -237,21 +363,27 @@ export default function Home() {
         <div>
           <h1 style={{ margin: 0, fontSize: '22px' }}>The Million Pixel Grid</h1>
           <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#94a3b8' }}>
-            Click grid to place • Drag to move • Right-click or use Eraser to remove • Space+Drag to pan
+            Drag box to position • Click Buy & Lock to pay via Stripe and permanently lock pixels
           </p>
         </div>
         <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '8px 16px' }}>
-          <div style={{ fontSize: '11px', color: '#94a3b8', textTransform: 'uppercase' }}>Pixels Used</div>
+          <div style={{ fontSize: '11px', color: '#94a3b8', textTransform: 'uppercase' }}>Locked Pixels</div>
           <div style={{ fontSize: '16px', fontWeight: 700 }}>{usedPixels.toLocaleString()} / 1,000,000</div>
         </div>
       </header>
+
+      {statusMsg && (
+        <div style={{ width: '100%', maxWidth: '1120px', background: '#172554', border: '1px solid #3b82f6', borderRadius: '8px', padding: '10px 14px', marginBottom: '10px', fontSize: '13px' }}>
+          {statusMsg}
+        </div>
+      )}
 
       <div style={{ width: '100%', maxWidth: '1120px', background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '12px 16px', marginBottom: '10px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <input type="number" min={1} max={1000} value={box.w} onChange={(e) => onSizeChange(e.target.value, box.h, 'w')} style={inp} />
           <span>×</span>
           <input type="number" min={1} max={1000} value={box.h} onChange={(e) => onSizeChange(box.w, e.target.value, 'h')} style={inp} />
-          <span style={{ fontSize: '12px', color: '#94a3b8' }}>({(box.w * box.h).toLocaleString()} px)</span>
+          <span style={{ fontSize: '12px', color: '#94a3b8' }}>({pixelTotal.toLocaleString()} px • ${priceDollars})</span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', maxWidth: '340px' }}>
@@ -275,11 +407,8 @@ export default function Home() {
           <button onClick={() => setMode(mode === 'eraser' ? 'color' : 'eraser')} style={{ ...btn, background: mode === 'eraser' ? '#dc2626' : '#334155' }}>
             Eraser
           </button>
-          <button onClick={() => placeAt(box)} disabled={mode === 'eraser'} style={{ ...btn, background: '#16a34a', opacity: mode === 'eraser' ? 0.45 : 1 }}>
-            Place
-          </button>
-          <button onClick={() => setBlocks((p) => p.slice(0, -1))} disabled={blocks.length === 0} style={{ ...btn, opacity: blocks.length ? 1 : 0.45 }}>
-            Undo
+          <button onClick={startCheckout} disabled={checkingOut || mode === 'eraser'} style={{ ...btn, background: '#16a34a', opacity: checkingOut || mode === 'eraser' ? 0.5 : 1 }}>
+            {checkingOut ? 'Redirecting...' : `Buy & Lock ($${priceDollars})`}
           </button>
         </div>
       </div>
@@ -304,7 +433,7 @@ export default function Home() {
           onMouseDown={onDown}
           onMouseMove={onMove}
           onContextMenu={(e) => { e.preventDefault(); erasePoint(toGrid(e.clientX, e.clientY)); }}
-          style={{ width: `${1000 * zoom}px`, height: `${1000 * zoom}px`, cursor: panning || spaceDown ? 'grab' : mode === 'eraser' ? 'cell' : dragging ? 'grabbing' : 'pointer', display: 'block', boxShadow: '0 0 40px rgba(0,0,0,0.75)', imageRendering: zoom >= 3 ? 'pixelated' : 'auto' }}
+          style={{ width: `${1000 * zoom}px`, height: `${1000 * zoom}px`, cursor: panning || spaceDown ? 'grab' : mode === 'eraser' ? 'cell' : dragging ? 'grabbing' : 'move', display: 'block', boxShadow: '0 0 40px rgba(0,0,0,0.75)', imageRendering: zoom >= 3 ? 'pixelated' : 'auto' }}
         />
       </div>
     </div>
