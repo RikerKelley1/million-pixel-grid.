@@ -28,6 +28,9 @@ export default function MillionPixelGridPage() {
   const [selectedColor, setSelectedColor] = useState(PALETTE[16]);
   const [mode, setMode] = useState('color');
   const [imageData, setImageData] = useState('');
+  const [imageAspect, setImageAspect] = useState(1); // width / height
+  const [baseImageSize, setBaseImageSize] = useState({ w: 100, h: 100 });
+  const [imageScale, setImageScale] = useState(1);
   const [eraserActive, setEraserActive] = useState(false);
 
   const [drawnPixels, setDrawnPixels] = useState({});
@@ -107,7 +110,6 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Apply computed scroll position right after canvas size updates
   useEffect(() => {
     const pending = pendingScrollRef.current;
     const container = gridContainerRef.current;
@@ -118,7 +120,6 @@ export default function MillionPixelGridPage() {
     container.scrollTop = Math.max(0, pending.nextScrollTop);
   }, [zoom]);
 
-  // Cursor-following zoom up to 1000% (10x)
   useEffect(() => {
     const container = gridContainerRef.current;
     const canvas = canvasRef.current;
@@ -234,24 +235,30 @@ export default function MillionPixelGridPage() {
       return isBlockOverlapping(Number(pxStr), Number(pyStr), 1, 1);
     });
 
+  const getCachedImage = (src, key) => {
+    if (!src) return null;
+    let img = imageCacheRef.current.get(key);
+    if (!img || img.src !== src) {
+      img = new Image();
+      img.src = src;
+      img.onload = () => {
+        setBlocks((prev) => [...prev]);
+      };
+      imageCacheRef.current.set(key, img);
+    }
+    return img.complete && img.naturalWidth > 0 ? img : null;
+  };
+
   const drawSingleBlock = (ctx, b, cacheKeyPrefix = 'db') => {
     const bx = Math.round(b.x);
     const by = Math.round(b.y);
     const bw = Math.round(b.w);
     const bh = Math.round(b.h);
+    const imgSrc = b.image_data || b.imageData;
 
-    if (b.mode === 'image' && b.image_data) {
-      const cacheKey = `${cacheKeyPrefix}-${b.id || `${bx}-${by}-${bw}-${bh}`}`;
-      let img = imageCacheRef.current.get(cacheKey);
-      if (!img) {
-        img = new Image();
-        img.src = b.image_data;
-        img.onload = () => {
-          setBlocks((prev) => [...prev]);
-        };
-        imageCacheRef.current.set(cacheKey, img);
-      }
-      if (img.complete && img.naturalWidth > 0) {
+    if (b.mode === 'image' && imgSrc) {
+      const img = getCachedImage(imgSrc, `${cacheKeyPrefix}-${b.id || `${bx}-${by}-${bw}-${bh}`}`);
+      if (img) {
         ctx.drawImage(img, bx, by, bw, bh);
       } else {
         ctx.fillStyle = b.color || '#64748b';
@@ -312,10 +319,15 @@ export default function MillionPixelGridPage() {
     } else if (toolMode === 'box' && !eraserActive) {
       const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks);
       if (mode === 'image' && imageData) {
-        const preview = new Image();
-        preview.src = imageData;
-        if (preview.complete) {
+        const preview = getCachedImage(imageData, 'upload-preview');
+        if (preview) {
           ctx.drawImage(preview, box.x, box.y, box.w, box.h);
+        } else {
+          ctx.save();
+          ctx.fillStyle = '#38bdf8';
+          ctx.globalAlpha = 0.25;
+          ctx.fillRect(box.x, box.y, box.w, box.h);
+          ctx.restore();
         }
       } else {
         ctx.save();
@@ -540,17 +552,87 @@ export default function MillionPixelGridPage() {
     return () => window.removeEventListener('mouseup', stopInteractions);
   });
 
+  // Automatically compute clean, distortion-free dimensions matching the uploaded image's aspect ratio
+  const applyScaledImageDimensions = (aspect, baseW, baseH, scale) => {
+    const rawW = Math.max(1, Math.round(baseW * scale));
+    const rawH = Math.max(1, Math.round(baseH * scale));
+    const maxDim = Math.max(rawW, rawH);
+    const clampFactor = maxDim > GRID_SIZE ? GRID_SIZE / maxDim : 1;
+    const nextW = Math.max(1, Math.round(rawW * clampFactor));
+    const nextH = Math.max(1, Math.round(rawH * clampFactor));
+
+    setBox((prev) => ({
+      x: Math.max(0, Math.min(GRID_SIZE - nextW, prev.x)),
+      y: Math.max(0, Math.min(GRID_SIZE - nextH, prev.y)),
+      w: nextW,
+      h: nextH,
+    }));
+  };
+
   const handleImageUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      setImageData(String(reader.result || ''));
-      setMode('image');
-      setToolMode('box');
-      setEraserActive(false);
+      const dataUrl = String(reader.result || '');
+      const probe = new Image();
+      probe.onload = () => {
+        const natW = probe.naturalWidth || 100;
+        const natH = probe.naturalHeight || 100;
+        const ratio = natW / natH;
+
+        // Default auto-fit size (~100px on longest side) with zero aspect distortion
+        const fitMax = 100;
+        const initW = ratio >= 1 ? fitMax : Math.max(1, Math.round(fitMax * ratio));
+        const initH = ratio >= 1 ? Math.max(1, Math.round(fitMax / ratio)) : fitMax;
+
+        imageCacheRef.current.set('upload-preview', probe);
+        setImageData(dataUrl);
+        setImageAspect(ratio);
+        setBaseImageSize({ w: initW, h: initH });
+        setImageScale(1);
+        setMode('image');
+        setToolMode('box');
+        setEraserActive(false);
+
+        setBox((prev) => ({
+          x: Math.max(0, Math.min(GRID_SIZE - initW, prev.x)),
+          y: Math.max(0, Math.min(GRID_SIZE - initH, prev.y)),
+          w: initW,
+          h: initH,
+        }));
+      };
+      probe.src = dataUrl;
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleScaleChange = (nextScale) => {
+    const clampedScale = Math.max(0.25, Math.min(8, Number(nextScale) || 1));
+    setImageScale(clampedScale);
+    if (mode === 'image' && imageData) {
+      applyScaledImageDimensions(imageAspect, baseImageSize.w, baseImageSize.h, clampedScale);
+    }
+  };
+
+  const handleDimensionInput = (axis, rawValue) => {
+    const val = Math.max(1, Math.min(GRID_SIZE, Number(rawValue) || 1));
+    if (mode === 'image' && imageData) {
+      // Keep aspect ratio locked when adjusting width or height
+      const nextW = axis === 'w' ? val : Math.max(1, Math.min(GRID_SIZE, Math.round(val * imageAspect)));
+      const nextH = axis === 'h' ? val : Math.max(1, Math.min(GRID_SIZE, Math.round(val / imageAspect)));
+      setBox((prev) => ({
+        x: Math.max(0, Math.min(GRID_SIZE - nextW, prev.x)),
+        y: Math.max(0, Math.min(GRID_SIZE - nextH, prev.y)),
+        w: nextW,
+        h: nextH,
+      }));
+    } else {
+      setBox((prev) => ({
+        ...prev,
+        [axis]: val,
+      }));
+    }
   };
 
   const handleBuyAndLock = async () => {
@@ -782,7 +864,7 @@ export default function MillionPixelGridPage() {
                 min={1}
                 max={1000}
                 value={box.w}
-                onChange={(e) => setBox((prev) => ({ ...prev, w: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
+                onChange={(e) => handleDimensionInput('w', e.target.value)}
                 style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
               />
               <span>×</span>
@@ -791,9 +873,42 @@ export default function MillionPixelGridPage() {
                 min={1}
                 max={1000}
                 value={box.h}
-                onChange={(e) => setBox((prev) => ({ ...prev, h: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
+                onChange={(e) => handleDimensionInput('h', e.target.value)}
                 style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
               />
+              {mode === 'image' && imageData && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#0f172a', padding: '4px 8px', borderRadius: '6px', border: '1px solid #475569', fontSize: '12px' }}>
+                  <span>Scale:</span>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={6}
+                    step={0.25}
+                    value={imageScale}
+                    onChange={(e) => handleScaleChange(e.target.value)}
+                    style={{ width: '72px', cursor: 'pointer' }}
+                  />
+                  <span>{imageScale}×</span>
+                  {[1, 2, 4].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleScaleChange(preset)}
+                      style={{
+                        padding: '2px 6px',
+                        borderRadius: '4px',
+                        border: '1px solid #475569',
+                        background: imageScale === preset ? '#3b82f6' : '#1e293b',
+                        color: '#fff',
+                        cursor: 'pointer',
+                        fontSize: '11px',
+                      }}
+                    >
+                      {preset}×
+                    </button>
+                  ))}
+                </div>
+              )}
               {stagedBlocks.length > 0 && (
                 <button
                   type="button"
