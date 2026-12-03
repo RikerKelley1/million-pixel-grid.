@@ -15,15 +15,18 @@ export default function MillionPixelGridPage() {
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 'box' = existing rectangle/image selection, 'draw' = freehand 1x1 pixel art brush
+  // Toggleable mode: 'box' (single block/image) | 'draw' (freehand pixel art)
   const [toolMode, setToolMode] = useState('box');
+  const [brushSize, setBrushSize] = useState(2);
+
+  // Single block state for 'box' mode
   const [box, setBox] = useState({ x: 100, y: 100, w: 100, h: 100 });
   const [selectedColor, setSelectedColor] = useState(PALETTE[16]);
   const [mode, setMode] = useState('color'); // 'color' | 'image'
   const [imageData, setImageData] = useState('');
   const [eraserActive, setEraserActive] = useState(false);
 
-  // Map of "x,y" -> hex color for freehand pixel art draft
+  // Freehand pixel art draft ("x,y" -> hex)
   const [drawnPixels, setDrawnPixels] = useState({});
   const drawnPixelsRef = useRef({});
   drawnPixelsRef.current = drawnPixels;
@@ -50,7 +53,6 @@ export default function MillionPixelGridPage() {
     loadBlocks();
   }, []);
 
-  // Finalize purchase after returning from Stripe Checkout
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
@@ -144,7 +146,6 @@ export default function MillionPixelGridPage() {
       return isBlockOverlapping(Number(pxStr), Number(pyStr), 1, 1);
     });
 
-  // Render canvas (locked blocks + freehand pixel art + selection box)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -177,21 +178,30 @@ export default function MillionPixelGridPage() {
       }
     }
 
-    // Draw user's freehand pixel art draft
-    for (const [key, hex] of Object.entries(drawnPixels)) {
-      const [pxStr, pyStr] = key.split(',');
-      const px = Number(pxStr);
-      const py = Number(pyStr);
-      const lockedHit = isBlockOverlapping(px, py, 1, 1);
-      ctx.fillStyle = hex;
-      ctx.fillRect(px, py, 1, 1);
-      if (lockedHit) {
-        ctx.fillStyle = 'rgba(250, 204, 21, 0.55)';
+    if (toolMode === 'draw') {
+      for (const [key, hex] of Object.entries(drawnPixels)) {
+        const [pxStr, pyStr] = key.split(',');
+        const px = Number(pxStr);
+        const py = Number(pyStr);
+        const lockedHit = isBlockOverlapping(px, py, 1, 1);
+        ctx.fillStyle = hex;
         ctx.fillRect(px, py, 1, 1);
+        if (lockedHit) {
+          ctx.fillStyle = 'rgba(250, 204, 21, 0.55)';
+          ctx.fillRect(px, py, 1, 1);
+        }
       }
-    }
 
-    if (toolMode === 'box') {
+      const bounds = getDrawnBounds(drawnPixels);
+      if (bounds) {
+        const overlap = hasDrawnOverlap(drawnPixels);
+        ctx.lineWidth = Math.max(1, 1.5 / zoom);
+        ctx.setLineDash([3 / zoom, 2 / zoom]);
+        ctx.strokeStyle = overlap ? '#facc15' : '#22c55e';
+        ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
+        ctx.setLineDash([]);
+      }
+    } else {
       const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h);
       if (mode === 'image' && imageData) {
         const preview = new Image();
@@ -211,16 +221,6 @@ export default function MillionPixelGridPage() {
       ctx.strokeStyle = overlap ? '#facc15' : '#ef4444';
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([]);
-    } else {
-      const bounds = getDrawnBounds(drawnPixels);
-      if (bounds) {
-        const overlap = hasDrawnOverlap(drawnPixels);
-        ctx.lineWidth = Math.max(1, 1.5 / zoom);
-        ctx.setLineDash([3 / zoom, 2 / zoom]);
-        ctx.strokeStyle = overlap ? '#facc15' : '#22c55e';
-        ctx.strokeRect(bounds.x, bounds.y, bounds.w, bounds.h);
-        ctx.setLineDash([]);
-      }
     }
   }, [blocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels]);
 
@@ -234,8 +234,27 @@ export default function MillionPixelGridPage() {
     };
   };
 
-  // Bresenham line between two 1x1 grid cells so fast mouse drags never skip pixels
-  const paintLine = (from, to, colorOrNull) => {
+  const stampBrushAt = (nextMap, cx, cy, size, colorOrNull) => {
+    const halfBefore = Math.floor((size - 1) / 2);
+    const halfAfter = Math.floor(size / 2);
+    const startX = Math.max(0, cx - halfBefore);
+    const endX = Math.min(GRID_SIZE - 1, cx + halfAfter);
+    const startY = Math.max(0, cy - halfBefore);
+    const endY = Math.min(GRID_SIZE - 1, cy + halfAfter);
+
+    for (let py = startY; py <= endY; py++) {
+      for (let px = startX; px <= endX; px++) {
+        const key = `${px},${py}`;
+        if (colorOrNull) {
+          nextMap[key] = colorOrNull;
+        } else {
+          delete nextMap[key];
+        }
+      }
+    }
+  };
+
+  const paintStroke = (from, to, size, colorOrNull) => {
     let x0 = from.x;
     let y0 = from.y;
     const x1 = to.x;
@@ -250,12 +269,7 @@ export default function MillionPixelGridPage() {
     setDrawnPixels((prev) => {
       const next = { ...prev };
       while (true) {
-        const key = `${x0},${y0}`;
-        if (colorOrNull) {
-          next[key] = colorOrNull;
-        } else {
-          delete next[key];
-        }
+        stampBrushAt(next, x0, y0, size, colorOrNull);
         if (x0 === x1 && y0 === y1) break;
         const e2 = 2 * err;
         if (e2 > -dy) {
@@ -280,7 +294,7 @@ export default function MillionPixelGridPage() {
       isPaintingRef.current = true;
       lastCellRef.current = { x, y };
       const strokeValue = eraserActive ? null : selectedColor;
-      paintLine({ x, y }, { x, y }, strokeValue);
+      paintStroke({ x, y }, { x, y }, brushSize, strokeValue);
       return;
     }
 
@@ -299,7 +313,7 @@ export default function MillionPixelGridPage() {
     const pt = getGridCoords(e);
     const startPt = lastCellRef.current || pt;
     const strokeValue = eraserActive ? null : selectedColor;
-    paintLine(startPt, pt, strokeValue);
+    paintStroke(startPt, pt, brushSize, strokeValue);
     lastCellRef.current = pt;
   };
 
@@ -405,187 +419,4 @@ export default function MillionPixelGridPage() {
   return (
     <div style={{ minHeight: '100vh', background: '#0b1120', color: '#f8fafc', padding: '20px', fontFamily: 'sans-serif' }}>
       <div style={{ maxWidth: '1120px', margin: '0 auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-          <div>
-            <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
-            <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
-              {toolMode === 'draw'
-                ? 'Hold left-click and drag to draw pixel art • Click Buy & Lock to purchase your whole piece at once'
-                : 'Click/drag to position your block or upload a PNG • Click Buy & Lock to pay via Stripe'}
-            </p>
-          </div>
-          <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
-            <div style={{ fontSize: '10px', color: '#94a3b8', letterSpacing: '0.05em' }}>LOCKED PIXELS</div>
-            <div style={{ fontSize: '18px', fontWeight: 'bold' }}>
-              {lockedPixels.toLocaleString()} / 1,000,000
-            </div>
-          </div>
-        </div>
-
-        {errorMsg && (
-          <div style={{ background: '#450a0a', border: '1px solid #ef4444', color: '#fecaca', padding: '10px 14px', borderRadius: '8px', marginBottom: '12px' }}>
-            {errorMsg}
-          </div>
-        )}
-        {statusMsg && (
-          <div style={{ background: '#052e16', border: '1px solid #22c55e', color: '#bbf7d0', padding: '10px 14px', borderRadius: '8px', marginBottom: '12px' }}>
-            {statusMsg}
-          </div>
-        )}
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', background: '#1e293b', padding: '12px', borderRadius: '10px', marginBottom: '12px' }}>
-          <button
-            type="button"
-            onClick={() => { setToolMode('box'); setEraserActive(false); }}
-            style={{
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: 'pointer',
-              background: toolMode === 'box' ? '#3b82f6' : '#334155',
-              color: '#fff',
-              fontWeight: 'bold',
-            }}
-          >
-            Box Tool
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setToolMode('draw'); setEraserActive(false); }}
-            style={{
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: 'pointer',
-              background: toolMode === 'draw' && !eraserActive ? '#3b82f6' : '#334155',
-              color: '#fff',
-              fontWeight: 'bold',
-            }}
-          >
-            Pixel Art Brush
-          </button>
-
-          {toolMode === 'box' ? (
-            <>
-              <input
-                type="number"
-                min={1}
-                max={1000}
-                value={box.w}
-                onChange={(e) => setBox((prev) => ({ ...prev, w: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
-                style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-              />
-              <span>×</span>
-              <input
-                type="number"
-                min={1}
-                max={1000}
-                value={box.h}
-                onChange={(e) => setBox((prev) => ({ ...prev, h: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
-                style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
-              />
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setDrawnPixels({})}
-              style={{ padding: '7px 10px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#e2e8f0', cursor: 'pointer', fontSize: '12px' }}
-            >
-              Clear Draft ({Object.keys(drawnPixels).length} px)
-            </button>
-          )}
-
-          <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-            ({activePixelCount.toLocaleString()} px • ${priceDollars})
-          </span>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(15, 16px)', gap: '3px' }}>
-            {PALETTE.map((hex) => (
-              <button
-                key={hex}
-                type="button"
-                onClick={() => {
-                  setSelectedColor(hex);
-                  setEraserActive(false);
-                  if (toolMode === 'box') setMode('color');
-                }}
-                style={{
-                  width: '16px',
-                  height: '16px',
-                  background: hex,
-                  border: selectedColor === hex && !eraserActive ? '2px solid #fff' : '1px solid rgba(255,255,255,0.2)',
-                  borderRadius: '3px',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              />
-            ))}
-          </div>
-
-          <label style={{ padding: '7px 12px', background: '#334155', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}>
-            Upload Image
-            <input type="file" accept="image/png,image/*" onChange={handleImageUpload} style={{ display: 'none' }} />
-          </label>
-
-          <button
-            type="button"
-            onClick={() => setEraserActive((prev) => !prev)}
-            style={{
-              padding: '7px 12px',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: 'pointer',
-              background: eraserActive ? '#ef4444' : '#334155',
-              color: '#fff',
-            }}
-          >
-            Eraser
-          </button>
-
-          <button
-            type="button"
-            disabled={loading}
-            onClick={handleBuyAndLock}
-            style={{
-              marginLeft: 'auto',
-              padding: '8px 16px',
-              borderRadius: '6px',
-              border: 'none',
-              cursor: loading ? 'not-allowed' : 'pointer',
-              background: '#22c55e',
-              color: '#052e16',
-              fontWeight: 'bold',
-            }}
-          >
-            {loading ? 'Processing...' : `Buy & Lock ($${priceDollars})`}
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginBottom: '8px' }}>
-          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}>-</button>
-          <span style={{ fontSize: '13px', padding: '0 6px' }}>{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}>+</button>
-          <button type="button" onClick={() => setZoom(0.75)}>Fit</button>
-        </div>
-
-        <div style={{ overflow: 'auto', maxHeight: '72vh', background: '#020617', padding: '24px', borderRadius: '10px', border: '1px solid #1e293b' }}>
-          <canvas
-            ref={canvasRef}
-            width={GRID_SIZE}
-            height={GRID_SIZE}
-            onMouseDown={handleCanvasMouseDown}
-            onMouseMove={handleCanvasMouseMove}
-            style={{
-              width: `${GRID_SIZE * zoom}px`,
-              height: `${GRID_SIZE * zoom}px`,
-              imageRendering: 'pixelated',
-              cursor: toolMode === 'draw' ? 'crosshair' : 'pointer',
-              display: 'block',
-            }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px
