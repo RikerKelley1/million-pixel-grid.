@@ -4,15 +4,15 @@ export async function POST(req) {
   try {
     const { x, y, w, h, mode, color, imageData, origin } = await req.json();
     const pixelCount = Math.max(1, Number(w) * Number(h));
-    // Flat $1.00 per block (100 cents)
-    const unitAmountCents = 100;
+    // $0.01 per pixel in cents (minimum 50 cents for Stripe)
+    const unitAmountCents = Math.max(50, pixelCount * 1);
 
     const params = new URLSearchParams();
     params.append('mode', 'payment');
     params.append('success_url', `${origin}/?paid=1&session_id={CHECKOUT_SESSION_ID}`);
     params.append('cancel_url', `${origin}/?canceled=1`);
     params.append('line_items[0][price_data][currency]', 'usd');
-    params.append('line_items[0][price_data][product_data][name]', `$1 Block (${w}×${h} / ${pixelCount.toLocaleString()} px) at (${x}, ${y})`);
+    params.append('line_items[0][price_data][product_data][name]', `${w}×${h} Pixel Block (${pixelCount.toLocaleString()} px) at (${x}, ${y})`);
     params.append('line_items[0][price_data][unit_amount]', String(unitAmountCents));
     params.append('line_items[0][quantity]', '1');
 
