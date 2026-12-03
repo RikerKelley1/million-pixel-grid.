@@ -11,15 +11,16 @@ const PALETTE = [
 
 export default function MillionPixelGridPage() {
   const [blocks, setBlocks] = useState([]);
+  const [stagedBlocks, setStagedBlocks] = useState([]);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // 'box' = single block/image at cursor | 'draw' = freehand pixel art brush
+  // 'box' = block selection & multi-block staging | 'draw' = freehand pixel art brush
   const [toolMode, setToolMode] = useState('box');
   const [brushSize, setBrushSize] = useState(2);
 
-  // Single block state for 'box' mode
+  // Active preview box state for 'box' mode
   const [box, setBox] = useState({ x: 100, y: 100, w: 100, h: 100 });
   const [selectedColor, setSelectedColor] = useState(PALETTE[16]);
   const [mode, setMode] = useState('color'); // 'color' | 'image'
@@ -68,14 +69,18 @@ export default function MillionPixelGridPage() {
           try {
             setLoading(true);
             const pending = JSON.parse(pendingRaw);
-            const res = await fetch('/api/blocks', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...pending, stripeSessionId: sessionId }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Could not save purchased pixels');
+            const itemsToSave = Array.isArray(pending.items) ? pending.items : [pending];
+            for (const item of itemsToSave) {
+              const res = await fetch('/api/blocks', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ...item, stripeSessionId: sessionId }),
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'Could not save purchased pixels');
+            }
             sessionStorage.removeItem('pending_pixel_block');
+            setStagedBlocks([]);
             setDrawnPixels({});
             setStatusMsg('Payment confirmed! Your pixels are now permanently locked on the grid.');
             await loadBlocks();
@@ -94,14 +99,15 @@ export default function MillionPixelGridPage() {
     }
   }, []);
 
-  // Mousepad / wheel zoom while hovering over the grid
+  // Gentle mousepad / wheel zoom while hovering over the grid
   useEffect(() => {
     const container = gridContainerRef.current;
     if (!container) return;
 
     const onWheel = (e) => {
       e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      const step = 0.03;
+      const delta = e.deltaY < 0 ? step : -step;
       setZoom((z) => Math.max(0.25, Math.min(4, Number((z + delta).toFixed(2)))));
     };
 
@@ -109,8 +115,16 @@ export default function MillionPixelGridPage() {
     return () => container.removeEventListener('wheel', onWheel);
   }, []);
 
-  const isBlockOverlapping = (x, y, w, h) =>
-    blocks.some((b) => x < b.x + b.w && x + w > b.x && y < b.y + b.h && y + h > b.y);
+  const rectsOverlap = (a, b) =>
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+  const isBlockOverlapping = (x, y, w, h, extraList = []) => {
+    const candidate = { x, y, w, h };
+    return (
+      blocks.some((b) => rectsOverlap(candidate, b)) ||
+      extraList.some((s) => rectsOverlap(candidate, s))
+    );
+  };
 
   const getDrawnBounds = (pxMap = drawnPixelsRef.current) => {
     const keys = Object.keys(pxMap);
@@ -164,6 +178,30 @@ export default function MillionPixelGridPage() {
       return isBlockOverlapping(Number(pxStr), Number(pyStr), 1, 1);
     });
 
+  const drawSingleBlock = (ctx, b, cacheKeyPrefix = 'db') => {
+    if (b.mode === 'image' && b.image_data) {
+      const cacheKey = `${cacheKeyPrefix}-${b.id || `${b.x}-${b.y}-${b.w}-${b.h}`}`;
+      let img = imageCacheRef.current.get(cacheKey);
+      if (!img) {
+        img = new Image();
+        img.src = b.image_data;
+        img.onload = () => {
+          setBlocks((prev) => [...prev]);
+        };
+        imageCacheRef.current.set(cacheKey, img);
+      }
+      if (img.complete && img.naturalWidth > 0) {
+        ctx.drawImage(img, b.x, b.y, b.w, b.h);
+      } else {
+        ctx.fillStyle = b.color || '#64748b';
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+      }
+    } else {
+      ctx.fillStyle = b.color || '#3b82f6';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+    }
+  };
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -174,26 +212,17 @@ export default function MillionPixelGridPage() {
     ctx.fillRect(0, 0, GRID_SIZE, GRID_SIZE);
 
     for (const b of blocks) {
-      if (b.mode === 'image' && b.image_data) {
-        let img = imageCacheRef.current.get(b.id);
-        if (!img) {
-          img = new Image();
-          img.src = b.image_data;
-          img.onload = () => {
-            setBlocks((prev) => [...prev]);
-          };
-          imageCacheRef.current.set(b.id, img);
-        }
-        if (img.complete && img.naturalWidth > 0) {
-          ctx.drawImage(img, b.x, b.y, b.w, b.h);
-        } else {
-          ctx.fillStyle = b.color || '#64748b';
-          ctx.fillRect(b.x, b.y, b.w, b.h);
-        }
-      } else {
-        ctx.fillStyle = b.color || '#3b82f6';
-        ctx.fillRect(b.x, b.y, b.w, b.h);
-      }
+      drawSingleBlock(ctx, b, 'locked');
+    }
+
+    // Draw staged (not-yet-paid) blocks
+    for (const sb of stagedBlocks) {
+      drawSingleBlock(ctx, sb, 'staged');
+      ctx.lineWidth = Math.max(1, 1.5 / zoom);
+      ctx.setLineDash([4 / zoom, 3 / zoom]);
+      ctx.strokeStyle = '#38bdf8';
+      ctx.strokeRect(sb.x, sb.y, sb.w, sb.h);
+      ctx.setLineDash([]);
     }
 
     if (toolMode === 'draw') {
@@ -220,7 +249,7 @@ export default function MillionPixelGridPage() {
         ctx.setLineDash([]);
       }
     } else {
-      const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h);
+      const overlap = isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks);
       if (mode === 'image' && imageData) {
         const preview = new Image();
         preview.src = imageData;
@@ -240,7 +269,7 @@ export default function MillionPixelGridPage() {
       ctx.strokeRect(box.x, box.y, box.w, box.h);
       ctx.setLineDash([]);
     }
-  }, [blocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels]);
+  }, [blocks, stagedBlocks, box, selectedColor, mode, imageData, zoom, toolMode, drawnPixels]);
 
   const getGridCoords = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -303,6 +332,25 @@ export default function MillionPixelGridPage() {
     });
   };
 
+  const handleStageCurrentBox = () => {
+    setErrorMsg('');
+    if (isBlockOverlapping(box.x, box.y, box.w, box.h, stagedBlocks)) {
+      setErrorMsg('That block overlaps an already-locked or staged block.');
+      return;
+    }
+    const newStaged = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      x: box.x,
+      y: box.y,
+      w: box.w,
+      h: box.h,
+      mode,
+      color: selectedColor,
+      imageData: mode === 'image' ? imageData : null,
+    };
+    setStagedBlocks((prev) => [...prev, newStaged]);
+  };
+
   const handleCanvasMouseDown = (e) => {
     if (e.button !== 0) return;
     const { x, y } = getGridCoords(e);
@@ -321,7 +369,6 @@ export default function MillionPixelGridPage() {
       return;
     }
 
-    // Move the single selection box to cursor and allow dragging it around
     isDraggingBoxRef.current = true;
     boxDragStartRef.current = { x, y, w: box.w, h: box.h };
     const clampedW = Math.min(box.w, GRID_SIZE - x);
@@ -378,7 +425,9 @@ export default function MillionPixelGridPage() {
       setErrorMsg('');
       setStatusMsg('');
 
-      let payloadBlock;
+      let items;
+      let totalPixelsForCheckout;
+
       if (toolMode === 'draw') {
         const bounds = getDrawnBounds(drawnPixels);
         if (!bounds) {
@@ -390,39 +439,58 @@ export default function MillionPixelGridPage() {
           return;
         }
         const artPng = buildPixelArtPng(bounds, drawnPixels);
-        payloadBlock = {
-          x: bounds.x,
-          y: bounds.y,
-          w: bounds.w,
-          h: bounds.h,
-          mode: 'image',
-          color: selectedColor,
-          imageData: artPng,
-        };
+        items = [
+          {
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.w,
+            h: bounds.h,
+            mode: 'image',
+            color: selectedColor,
+            imageData: artPng,
+          },
+        ];
+        totalPixelsForCheckout = bounds.w * bounds.h;
+      } else if (stagedBlocks.length > 0) {
+        for (const sb of stagedBlocks) {
+          if (isBlockOverlapping(sb.x, sb.y, sb.w, sb.h)) {
+            setErrorMsg('One of your staged blocks overlaps already-locked pixels.');
+            return;
+          }
+        }
+        items = stagedBlocks.map(({ id, ...rest }) => rest);
+        totalPixelsForCheckout = items.reduce((sum, item) => sum + item.w * item.h, 0);
       } else {
         if (isBlockOverlapping(box.x, box.y, box.w, box.h)) {
           setErrorMsg('Selected area overlaps already-locked pixels.');
           return;
         }
-        payloadBlock = {
-          x: box.x,
-          y: box.y,
-          w: box.w,
-          h: box.h,
-          mode,
-          color: selectedColor,
-          imageData: mode === 'image' ? imageData : null,
-        };
+        items = [
+          {
+            x: box.x,
+            y: box.y,
+            w: box.w,
+            h: box.h,
+            mode,
+            color: selectedColor,
+            imageData: mode === 'image' ? imageData : null,
+          },
+        ];
+        totalPixelsForCheckout = box.w * box.h;
       }
 
       setLoading(true);
-      sessionStorage.setItem('pending_pixel_block', JSON.stringify(payloadBlock));
+      sessionStorage.setItem('pending_pixel_block', JSON.stringify({ items }));
 
+      const primary = items[0];
       const res = await fetch('/api/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...payloadBlock,
+          ...primary,
+          w: totalPixelsForCheckout,
+          h: 1,
+          items,
           origin: window.location.origin,
         }),
       });
@@ -436,6 +504,7 @@ export default function MillionPixelGridPage() {
   };
 
   const lockedPixels = blocks.reduce((sum, b) => sum + Number(b.w || 0) * Number(b.h || 0), 0);
+  const stagedPixels = stagedBlocks.reduce((sum, b) => sum + Number(b.w || 0) * Number(b.h || 0), 0);
   const drawBounds = getDrawnBounds(drawnPixels);
 
   const activePixelCount =
@@ -443,7 +512,9 @@ export default function MillionPixelGridPage() {
       ? drawBounds
         ? drawBounds.w * drawBounds.h
         : 0
-      : box.w * box.h;
+      : stagedBlocks.length > 0
+        ? stagedPixels
+        : box.w * box.h;
 
   const priceDollars =
     activePixelCount > 0
@@ -459,7 +530,7 @@ export default function MillionPixelGridPage() {
             <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
               {toolMode === 'draw'
                 ? `Hold left-click & drag to paint (${brushSize}px brush) • Scroll/pinch over grid to zoom`
-                : 'Click or drag to place your single block • Scroll/pinch over grid to zoom'}
+                : 'Click/drag to position a block, hit + Stage for multiple blocks, then Buy & Lock'}
             </p>
           </div>
           <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
@@ -552,6 +623,56 @@ export default function MillionPixelGridPage() {
                 onChange={(e) => setBox((prev) => ({ ...prev, h: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
                 style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
               />
+              <button
+                type="button"
+                onClick={handleStageCurrentBox}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  border: '1px solid #38bdf8',
+                  background: '#0c4a6e',
+                  color: '#e0f2fe',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                }}
+              >
+                + Stage ({stagedBlocks.length})
+              </button>
+              {stagedBlocks.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setStagedBlocks((prev) => prev.slice(0, -1))}
+                    style={{
+                      padding: '6px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #475569',
+                      background: '#0f172a',
+                      color: '#e2e8f0',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStagedBlocks([])}
+                    style={{
+                      padding: '6px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid #475569',
+                      background: '#0f172a',
+                      color: '#e2e8f0',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                    }}
+                  >
+                    Clear Staged
+                  </button>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -644,9 +765,9 @@ export default function MillionPixelGridPage() {
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginBottom: '8px' }}>
-          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}>-</button>
+          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.05).toFixed(2))))}>-</button>
           <span style={{ fontSize: '13px', padding: '0 6px' }}>{Math.round(zoom * 100)}%</span>
-          <button type="button" onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}>+</button>
+          <button type="button" onClick={() => setZoom((z) => Math.min(4, Number((z + 0.05).toFixed(2))))}>+</button>
           <button type="button" onClick={() => setZoom(0.75)}>Fit</button>
         </div>
 
