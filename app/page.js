@@ -355,7 +355,7 @@ export default function Home() {
   };
   
 const pixelTotal = box.w * box.h;
-  const priceDollars = Math.max(0.5, pixelTotal * 0.01).toFixed(2);
+  const priceDollars = Math.min(10000, Math.max(0.5, pixelTotal * 1)).toFixed(2);
 
   return (
     <div style={{ minHeight: '100vh', padding: '16px 20px', display: 'flex', flexDirection: 'column', alignItems: 'center', boxSizing: 'border-box' }}>
