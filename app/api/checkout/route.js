@@ -2,10 +2,10 @@ import { NextResponse } from 'next/server';
 
 export async function POST(req) {
   try {
-    const { x, y, w, h, mode, color, imageData, origin } = await req.json();
+    const { x, y, w, h, mode, color, origin } = await req.json();
     const pixelCount = Math.max(1, Number(w) * Number(h));
-    // $1.00 per pixel (100 cents), min $0.50 (50 cents), max $10,000.00 (1,000,000 cents)
-    const unitAmountCents = Math.min(1000000, Math.max(50, pixelCount * 100));
+    // $1.00 per pixel (100 cents), min $0.50 (50 cents), max $999,999.99 (99,999,999 cents - Stripe unit_amount limit)
+    const unitAmountCents = Math.min(99999999, Math.max(50, pixelCount * 100));
 
     const params = new URLSearchParams();
     params.append('mode', 'payment');
