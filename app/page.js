@@ -419,4 +419,221 @@ export default function MillionPixelGridPage() {
   return (
     <div style={{ minHeight: '100vh', background: '#0b1120', color: '#f8fafc', padding: '20px', fontFamily: 'sans-serif' }}>
       <div style={{ maxWidth: '1120px', margin: '0 auto' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+          <div>
+            <h1 style={{ margin: 0, fontSize: '24px' }}>The Million Pixel Grid</h1>
+            <p style={{ margin: '4px 0 0', color: '#94a3b8', fontSize: '13px' }}>
+              {toolMode === 'draw'
+                ? `Hold left-click & drag to paint (${brushSize}px brush) • Buy & Lock saves your whole artwork`
+                : 'Click on the grid to place your block • Click Buy & Lock to pay via Stripe and permanently lock pixels'}
+            </p>
+          </div>
+          <div style={{ background: '#1e293b', padding: '10px 16px', borderRadius: '8px', textAlign: 'right' }}>
+            <div style={{ fontSize: '10px', color: '#94a3b8', letterSpacing: '0.05em' }}>LOCKED PIXELS</div>
+            <div style={{ fontSize: '18px', fontWeight: 'bold' }}>
+              {lockedPixels.toLocaleString()} / 1,000,000
+            </div>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div style={{ background: '#450a0a', border: '1px solid #ef4444', color: '#fecaca', padding: '10px 14px', borderRadius: '8px', marginBottom: '12px' }}>
+            {errorMsg}
+          </div>
+        )}
+        {statusMsg && (
+          <div style={{ background: '#052e16', border: '1px solid #22c55e', color: '#bbf7d0', padding: '10px 14px', borderRadius: '8px', marginBottom: '12px' }}>
+            {statusMsg}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', background: '#1e293b', padding: '12px', borderRadius: '10px', marginBottom: '12px' }}>
+          {/* Obvious toggle switch between Block Select and Draw Pixels */}
+          <div
+            role="group"
+            aria-label="Toggle placement mode"
+            style={{
+              display: 'inline-flex',
+              background: '#0f172a',
+              padding: '3px',
+              borderRadius: '8px',
+              border: '1px solid #475569',
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setToolMode('box');
+                setEraserActive(false);
+              }}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '6px',
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                background: toolMode === 'box' ? '#3b82f6' : 'transparent',
+                color: toolMode === 'box' ? '#ffffff' : '#94a3b8',
+              }}
+            >
+              ▭ Block Select
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setToolMode('draw');
+                setEraserActive(false);
+              }}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '6px',
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                background: toolMode === 'draw' ? '#3b82f6' : 'transparent',
+                color: toolMode === 'draw' ? '#ffffff' : '#94a3b8',
+              }}
+            >
+              ✎ Draw Pixels
+            </button>
+          </div>
+
+          {toolMode === 'box' ? (
+            <>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={box.w}
+                onChange={(e) => setBox((prev) => ({ ...prev, w: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
+                style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+              />
+              <span>×</span>
+              <input
+                type="number"
+                min={1}
+                max={1000}
+                value={box.h}
+                onChange={(e) => setBox((prev) => ({ ...prev, h: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) }))}
+                style={{ width: '64px', padding: '6px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#fff' }}
+              />
+            </>
+          ) : (
+            <>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#e2e8f0' }}>
+                <span>Brush:</span>
+                <input
+                  type="range"
+                  min={1}
+                  max={25}
+                  value={brushSize}
+                  onChange={(e) => setBrushSize(Number(e.target.value) || 1)}
+                  style={{ width: '76px', cursor: 'pointer' }}
+                />
+                <span>{brushSize}px</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setDrawnPixels({})}
+                style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid #475569', background: '#0f172a', color: '#e2e8f0', cursor: 'pointer', fontSize: '12px' }}
+              >
+                Clear ({Object.keys(drawnPixels).length} px)
+              </button>
+            </>
+          )}
+
+          <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+            ({activePixelCount.toLocaleString()} px • ${priceDollars})
+          </span>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(15, 16px)', gap: '3px' }}>
+            {PALETTE.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => {
+                  setSelectedColor(hex);
+                  setEraserActive(false);
+                  if (toolMode === 'box') setMode('color');
+                }}
+                style={{
+                  width: '16px',
+                  height: '16px',
+                  background: hex,
+                  border: selectedColor === hex && !eraserActive ? '2px solid #fff' : '1px solid rgba(255,255,255,0.2)',
+                  borderRadius: '3px',
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              />
+            ))}
+          </div>
+
+          <label style={{ padding: '7px 12px', background: '#334155', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}>
+            Upload Image
+            <input type="file" accept="image/png,image/*" onChange={handleImageUpload} style={{ display: 'none' }} />
+          </label>
+
+          <button
+            type="button"
+            onClick={() => setEraserActive((prev) => !prev)}
+            style={{
+              padding: '7px 12px',
+              borderRadius: '6px',
+              border: 'none',
+              cursor: 'pointer',
+              background: eraserActive ? '#ef4444' : '#334155',
+              color: '#fff',
+            }}
+          >
+            Eraser
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleBuyAndLock}
+            style={{
+              marginLeft: 'auto',
+              padding: '8px 16px',
+              borderRadius: '6px',
+              border: 'none',
+              cursor: loading ? 'not-allowed' : 'pointer',
+              background: '#22c55e',
+              color: '#052e16',
+              fontWeight: 'bold',
+            }}
+          >
+            {loading ? 'Processing...' : `Buy & Lock ($${priceDollars})`}
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '6px', marginBottom: '8px' }}>
+          <button type="button" onClick={() => setZoom((z) => Math.max(0.25, Number((z - 0.25).toFixed(2))))}>-</button>
+          <span style={{ fontSize: '13px', padding: '0 6px' }}>{Math.round(zoom * 100)}%</span>
+          <button type="button" onClick={() => setZoom((z) => Math.min(4, Number((z + 0.25).toFixed(2))))}>+</button>
+          <button type="button" onClick={() => setZoom(0.75)}>Fit</button>
+        </div>
+
+        <div style={{ overflow: 'auto', maxHeight: '72vh', background: '#020617', padding: '24px', borderRadius: '10px', border: '1px solid #1e293b' }}>
+          <canvas
+            ref={canvasRef}
+            width={GRID_SIZE}
+            height={GRID_SIZE}
+            onMouseDown={handleCanvasMouseDown}
+            onMouseMove={handleCanvasMouseMove}
+            style={{
+              width: `${GRID_SIZE * zoom}px`,
+              height: `${GRID_SIZE * zoom}px`,
+              imageRendering: 'pixelated',
+              cursor: toolMode === 'draw' ? 'crosshair' : 'pointer',
+              display: 'block',
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
