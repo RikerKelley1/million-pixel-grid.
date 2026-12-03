@@ -3,9 +3,14 @@
 import { useEffect, useRef, useState } from 'react';
 
 const COLORS = [
-  '#dc2626', '#ef4444', '#f97316', '#eab308', '#84cc16', '#22c55e',
-  '#14b8a6', '#06b6d4', '#3b82f6', '#6366f1', '#a855f7', '#ec4899',
-  '#f43f5e', '#64748b', '#0f172a',
+  '#991b1b', '#dc2626', '#ef4444', '#f87171',
+  '#9a3412', '#ea580c', '#f97316', '#fb923c',
+  '#a16207', '#eab308', '#facc15', '#84cc16',
+  '#15803d', '#22c55e', '#10b981', '#14b8a6',
+  '#0891b2', '#06b6d4', '#0ea5e9', '#3b82f6',
+  '#1d4ed8', '#6366f1', '#8b5cf6', '#a855f7',
+  '#db2777', '#ec4899', '#f43f5e', '#64748b',
+  '#334155', '#0f172a',
 ];
 
 export default function Home() {
@@ -19,6 +24,7 @@ export default function Home() {
 
   const [box, setBox] = useState({ x: 450, y: 450, w: 100, h: 100 });
   const [dragging, setDragging] = useState(false);
+  const [movedWhileDown, setMovedWhileDown] = useState(false);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
 
   const [mode, setMode] = useState('color');
@@ -122,6 +128,10 @@ export default function Home() {
     setBox((b) => ({ ...b, x: Math.min(b.x, 1000 - w), y: Math.min(b.y, 1000 - h), w, h }));
   };
 
+  const placeAt = (targetBox) => {
+    setBlocks((prev) => [...prev, { id: Date.now() + Math.random(), ...targetBox, mode, color, img }]);
+  };
+
   const erasePoint = (pt) => {
     setBlocks((prev) => {
       for (let i = prev.length - 1; i >= 0; i--) {
@@ -189,6 +199,7 @@ export default function Home() {
     const ny = inside ? box.y : Math.max(0, Math.min(1000 - box.h, pt.y - Math.floor(box.h / 2)));
     setBox((b) => ({ ...b, x: nx, y: ny }));
     setDragging(true);
+    setMovedWhileDown(false);
     setOffset({ x: pt.x - nx, y: pt.y - ny });
   };
 
@@ -201,6 +212,7 @@ export default function Home() {
     const pt = toGrid(e.clientX, e.clientY);
     if (mode === 'eraser' && erasing) return erasePoint(pt);
     if (dragging) {
+      setMovedWhileDown(true);
       setBox((b) => ({
         ...b,
         x: Math.max(0, Math.min(1000 - b.w, pt.x - offset.x)),
@@ -209,7 +221,15 @@ export default function Home() {
     }
   };
 
-  const onUp = () => { setPanning(false); setDragging(false); setErasing(false); };
+  const onUp = () => {
+    if (dragging && !movedWhileDown && mode !== 'eraser') {
+      placeAt(box);
+    }
+    setPanning(false);
+    setDragging(false);
+    setMovedWhileDown(false);
+    setErasing(false);
+  };
 
   return (
     <div style={{ minHeight: '100vh', padding: '16px 20px', display: 'flex', flexDirection: 'column', alignItems: 'center', boxSizing: 'border-box' }}>
@@ -217,7 +237,7 @@ export default function Home() {
         <div>
           <h1 style={{ margin: 0, fontSize: '22px' }}>The Million Pixel Grid</h1>
           <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#94a3b8' }}>
-            Drag box to move • Right-click or use Eraser to remove • Space+Drag to pan
+            Click grid to place • Drag to move • Right-click or use Eraser to remove • Space+Drag to pan
           </p>
         </div>
         <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: '8px 16px' }}>
@@ -234,25 +254,28 @@ export default function Home() {
           <span style={{ fontSize: '12px', color: '#94a3b8' }}>({(box.w * box.h).toLocaleString()} px)</span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '340px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', maxWidth: '340px' }}>
           {COLORS.map((hex) => (
             <button
               key={hex}
               onClick={() => { setColor(hex); setMode('color'); }}
-              style={{ width: '20px', height: '20px', borderRadius: '4px', background: hex, border: mode === 'color' && color === hex ? '2px solid #fff' : '1px solid rgba(255,255,255,0.2)', cursor: 'pointer', padding: 0 }}
+              style={{ width: '18px', height: '18px', borderRadius: '4px', background: hex, border: mode === 'color' && color === hex ? '2px solid #fff' : '1px solid rgba(255,255,255,0.2)', cursor: 'pointer', padding: 0 }}
             />
           ))}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          <label style={{ ...btn, background: mode === 'image' ? '#2563eb' : '#334155' }}>
-            Upload Image
-            <input type="file" accept="image/*" onChange={onUpload} style={{ display: 'none' }} />
-          </label>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+            <label style={{ ...btn, background: mode === 'image' ? '#2563eb' : '#334155', textAlign: 'center' }}>
+              Upload Image
+              <input type="file" accept="image/*" onChange={onUpload} style={{ display: 'none' }} />
+            </label>
+            <span style={{ fontSize: '10px', color: '#94a3b8' }}>Use PNG to avoid extra pixels</span>
+          </div>
           <button onClick={() => setMode(mode === 'eraser' ? 'color' : 'eraser')} style={{ ...btn, background: mode === 'eraser' ? '#dc2626' : '#334155' }}>
             Eraser
           </button>
-          <button onClick={() => setBlocks((p) => [...p, { id: Date.now(), ...box, mode, color, img }])} disabled={mode === 'eraser'} style={{ ...btn, background: '#16a34a', opacity: mode === 'eraser' ? 0.45 : 1 }}>
+          <button onClick={() => placeAt(box)} disabled={mode === 'eraser'} style={{ ...btn, background: '#16a34a', opacity: mode === 'eraser' ? 0.45 : 1 }}>
             Place
           </button>
           <button onClick={() => setBlocks((p) => p.slice(0, -1))} disabled={blocks.length === 0} style={{ ...btn, opacity: blocks.length ? 1 : 0.45 }}>
@@ -281,7 +304,7 @@ export default function Home() {
           onMouseDown={onDown}
           onMouseMove={onMove}
           onContextMenu={(e) => { e.preventDefault(); erasePoint(toGrid(e.clientX, e.clientY)); }}
-          style={{ width: `${1000 * zoom}px`, height: `${1000 * zoom}px`, cursor: panning || spaceDown ? 'grab' : mode === 'eraser' ? 'cell' : dragging ? 'grabbing' : 'move', display: 'block', boxShadow: '0 0 40px rgba(0,0,0,0.75)', imageRendering: zoom >= 3 ? 'pixelated' : 'auto' }}
+          style={{ width: `${1000 * zoom}px`, height: `${1000 * zoom}px`, cursor: panning || spaceDown ? 'grab' : mode === 'eraser' ? 'cell' : dragging ? 'grabbing' : 'pointer', display: 'block', boxShadow: '0 0 40px rgba(0,0,0,0.75)', imageRendering: zoom >= 3 ? 'pixelated' : 'auto' }}
         />
       </div>
     </div>
